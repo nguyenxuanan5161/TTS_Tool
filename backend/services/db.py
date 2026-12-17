@@ -272,19 +272,19 @@ class Database:
             ).fetchall()
             by_status = {row["status"]: row["cnt"] for row in counts}
 
-        return {
-            "chars_today": _sum_chars(today_start),
-            "chars_week": _sum_chars(week_start),
-            "chars_month": _sum_chars(month_start),
-            "chars_total": _sum_chars(None),
-            "completed_count": by_status.get("completed", 0),
-            "failed_count": by_status.get("failed", 0),
-            "pending_count": by_status.get("pending", 0),
-            "active_count": by_status.get("sending", 0) + by_status.get("rendering", 0),
-            "interrupted_count": by_status.get("interrupted", 0),
-            "cancelled_count": by_status.get("cancelled", 0),
-            "total_jobs": sum(by_status.values()),
-        }
+            return {
+                "chars_today": _sum_chars(today_start),
+                "chars_week": _sum_chars(week_start),
+                "chars_month": _sum_chars(month_start),
+                "chars_total": _sum_chars(None),
+                "completed_count": by_status.get("completed", 0),
+                "failed_count": by_status.get("failed", 0),
+                "pending_count": by_status.get("pending", 0),
+                "active_count": by_status.get("sending", 0) + by_status.get("rendering", 0),
+                "interrupted_count": by_status.get("interrupted", 0),
+                "cancelled_count": by_status.get("cancelled", 0),
+                "total_jobs": sum(by_status.values()),
+            }
 
     # --- Presets ---
     def list_presets(self) -> List[Dict[str, Any]]:
