@@ -75,6 +75,10 @@ def create_app(base_dir: Optional[Path] = None, start_worker: bool = True) -> Fl
     def index():
         return render_template("index.html")
 
+    @app.get("/favicon.ico")
+    def favicon():
+        return app.send_static_file("img/favicon.ico")
+
     # Global exception handlers
     @app.errorhandler(ValueError)
     def handle_value_error(exc: ValueError):
