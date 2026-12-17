@@ -1,0 +1,69 @@
+{
+  "voices": [
+    {
+      "code": "hn_female_ngochuyen_full_48k-fhg",
+      "name": "Ngọc Huyền (Nữ Hà Nội - Chuẩn)",
+      "region": "Bắc",
+      "gender": "Nữ",
+      "description": "Giọng mặc định từ test.py, tự nhiên, phù hợp đọc truyện/tin tức."
+    },
+    {
+      "code": "hn_male_manhdung_news_48k-fhg",
+      "name": "Mạnh Dũng (Nam Hà Nội - Tin tức)",
+      "region": "Bắc",
+      "gender": "Nam",
+      "description": "Giọng nam miền Bắc rõ ràng, trang trọng."
+    },
+    {
+      "code": "hn_female_maiphuong_vdts_48k-fhg",
+      "name": "Mai Phương (Nữ Hà Nội - Đọc sách)",
+      "region": "Bắc",
+      "gender": "Nữ",
+      "description": "Giọng nữ miền Bắc ấm áp, nhẹ nhàng."
+    },
+    {
+      "code": "sg_female_thaotrinh_full_48k-fhg",
+      "name": "Thảo Trinh (Nữ Sài Gòn)",
+      "region": "Nam",
+      "gender": "Nữ",
+      "description": "Giọng nữ miền Nam truyền cảm, dễ nghe."
+    },
+    {
+      "code": "sg_male_minhhoang_full_48k-fhg",
+      "name": "Minh Hoàng (Nam Sài Gòn)",
+      "region": "Nam",
+      "gender": "Nam",
+      "description": "Giọng nam miền Nam tự nhiên."
+    },
+    {
+      "code": "hue_female_huonggiang_full_48k-fhg",
+      "name": "Hương Giang (Nữ Huế)",
+      "region": "Trung",
+      "gender": "Nữ",
+      "description": "Giọng nữ miền Trung dịu dàng."
+    }
+  ],
+  "default_presets": [
+    {
+      "name": "Ngọc Huyền - Chuẩn 1.0x",
+      "voice_code": "hn_female_ngochuyen_full_48k-fhg",
+      "speed": 1.0,
+      "audio_type": "mp3",
+      "bitrate": 128
+    },
+    {
+      "name": "Ngọc Huyền - Đọc nhanh 1.15x",
+      "voice_code": "hn_female_ngochuyen_full_48k-fhg",
+      "speed": 1.15,
+      "audio_type": "mp3",
+      "bitrate": 128
+    },
+    {
+      "name": "Thảo Trinh - Kể chuyện 0.95x",
+      "voice_code": "sg_female_thaotrinh_full_48k-fhg",
+      "speed": 0.95,
+      "audio_type": "mp3",
+      "bitrate": 128
+    }
+  ]
+}

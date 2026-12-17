@@ -1,0 +1,78 @@
+from flask import Blueprint, current_app, jsonify, request
+
+bp = Blueprint("api_auth", __name__, url_prefix="/api/auth")
+
+
+def _auth():
+    return current_app.extensions["vbee_services"]["auth"]
+
+
+@bp.get("/status")
+def auth_status():
+    profile_id = request.args.get("profile_id")
+    return jsonify({"ok": True, "data": _auth().get_status(profile_id=profile_id)})
+
+
+@bp.get("/profiles")
+def list_profiles():
+    return jsonify({"ok": True, "data": _auth().list_profiles()})
+
+
+@bp.post("/profiles")
+def create_profile():
+    body = request.get_json(silent=True) or {}
+    data = _auth().create_profile(
+        name=body.get("name", ""),
+        access_token=body.get("access_token", ""),
+        refresh_token=body.get("refresh_token", ""),
+        refresh_payload=body.get("refresh_payload"),
+    )
+    return jsonify({"ok": True, "message": "Đã tạo profile mới", "data": data}), 201
+
+
+@bp.post("/profiles/<profile_id>/activate")
+def activate_profile(profile_id: str):
+    data = _auth().activate_profile(profile_id)
+    return jsonify({"ok": True, "message": f"Đã chuyển sang profile '{data['profile_name']}'", "data": data})
+
+
+@bp.delete("/profiles/<profile_id>")
+def delete_profile(profile_id: str):
+    deleted = _auth().delete_profile(profile_id)
+    if not deleted:
+        return jsonify({"ok": False, "error": "Không tìm thấy profile cần xóa"}), 404
+    return jsonify({"ok": True, "message": "Đã xóa profile thành công"})
+
+
+@bp.post("/token")
+def update_token():
+    body = request.get_json(silent=True) or {}
+    data = _auth().update_tokens(
+        access_token=body.get("access_token"),
+        refresh_token=body.get("refresh_token"),
+        refresh_payload=body.get("refresh_payload"),
+        name=body.get("name"),
+        profile_id=body.get("profile_id"),
+    )
+    return jsonify({"ok": True, "message": "Đã lưu thông tin token an toàn", "data": data})
+
+
+@bp.post("/test")
+def test_token():
+    body = request.get_json(silent=True) or {}
+    res = _auth().test_connection(profile_id=body.get("profile_id"))
+    status_code = 200 if res.get("ok") else 400
+    return jsonify({"ok": res.get("ok", False), "data": res, "status": _auth().get_status()}), status_code
+
+
+@bp.post("/refresh")
+def refresh_token():
+    body = request.get_json(silent=True) or {}
+    _auth().refresh_access_token(profile_id=body.get("profile_id"), force=True)
+    return jsonify(
+        {
+            "ok": True,
+            "message": "Đã làm mới access_token thành công!",
+            "data": _auth().get_status(profile_id=body.get("profile_id")),
+        }
+    )

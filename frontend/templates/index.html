@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vbee TTS Tool — Studio Cục Bộ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Vbee TTS Tool</div>
+          <div class="brand-sub">Local Studio &amp; Queue</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Điều hướng chính">
+        <button class="nav-item active" data-view="single">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+          <span>Tạo giọng (Single)</span>
+        </button>
+        <button class="nav-item" data-view="batch">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/></svg>
+          <span>Xử lý hàng loạt</span>
+        </button>
+        <button class="nav-item" data-view="queue">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Hàng đợi</span>
+          <span class="nav-badge" id="navQueueBadge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="history">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/></svg>
+          <span>Lịch sử &amp; Kho file</span>
+        </button>
+        <button class="nav-item" data-view="auth">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Quản lý Token</span>
+        </button>
+        <button class="nav-item" data-view="logs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span>Nhật ký / Logs</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>
+          <span>Cài đặt</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="ffmpeg-pill" id="sidebarFfmpegStatus">FFmpeg: Đang kiểm tra...</div>
+        <div class="shortcut-hint">Phím tắt: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> tạo giọng</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-column">
+      <!-- Top Header -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-menu-btn" id="btnToggleSidebar" title="Mở/đóng menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="status-chip" id="headerConnChip" title="Nhấn để tới trang Quản lý Token">
+            <span class="status-dot" id="headerConnDot"></span>
+            <span id="headerConnText">Đang kiểm tra kết nối...</span>
+          </div>
+          <div class="meta-chip" title="Thời hạn còn lại của access_token">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span id="headerTokenCountdown">--:--:--</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="meta-chip" title="Số ký tự đã chuyển đổi hôm nay">
+            <span class="muted">Hôm nay:</span>
+            <strong id="headerCharsToday">0</strong>
+            <span class="muted">ký tự</span>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="btnToggleConsole" title="Đóng/mở ngăn Console">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span>Console</span>
+            <span class="console-err-dot" id="consoleErrDot" hidden></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable View Area -->
+      <main class="content-area" id="contentArea">
+
+        <!-- VIEW 1: SINGLE TTS -->
+        <section class="view active" id="view-single">
+          <div class="view-header">
+            <div>
+              <h1>Tạo giọng nói (Single TTS)</h1>
+              <p class="subtitle">Nhập văn bản trực tiếp, tự động tách đoạn thông minh và ghép file MP3 hoàn chỉnh.</p>
+            </div>
+            <div class="header-actions">
+              <select id="singlePresetSelect" class="input-select" aria-label="Chọn preset">
+                <option value="">— Áp dụng Preset nhanh —</option>
+              </select>
+              <button class="btn btn-secondary btn-sm" id="btnSavePreset">Lưu Preset</button>
+            </div>
+          </div>
+
+          <div class="grid-2-1">
+            <div class="card">
+              <div class="form-group">
+                <label for="singleTitle">Tiêu đề / Tên file (tùy chọn)</label>
+                <input type="text" id="singleTitle" class="input" placeholder="Ví dụ: Chuong_01_Gioi_thieu (để trống sẽ tự lấy từ nội dung)" />
+              </div>
+
+              <div class="form-group">
+                <div class="label-row">
+                  <label for="singleText">Nội dung văn bản</label>
+                  <div class="text-stats">
+                    <span id="singleCharCount">0 ký tự</span>
+                    <span>•</span>
+                    <span id="singleChunkEst">0 đoạn dự kiến</span>
+                  </div>
+                </div>
+                <textarea id="singleText" class="textarea" rows="11" placeholder="Nhập hoặc dán nội dung tiếng Việt cần chuyển thành giọng nói..."></textarea>
+              </div>
+
+              <div class="form-actions">
+                <div class="left-controls">
+                  <button class="btn btn-ghost btn-sm" id="btnPreviewNormalize">Xem trước tách đoạn</button>
+                  <button class="btn btn-ghost btn-sm" id="btnClearSingle">Xóa nội dung</button>
+                </div>
+                <button class="btn btn-primary" id="btnSubmitSingle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                  <span>Tạo giọng nói (Ctrl+Enter)</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">Cấu hình giọng đọc</h2>
+              <div class="form-group">
+                <label for="singleVoice">Giọng đọc (voiceCode)</label>
+                <select id="singleVoice" class="input-select"></select>
+              </div>
+              <div class="form-group">
+                <label for="singleCustomVoice">Hoặc nhập mã giọng tùy chỉnh</label>
+                <input type="text" id="singleCustomVoice" class="input font-mono" placeholder="Để trống nếu dùng giọng đã chọn" />
+              </div>
+
+              <div class="form-group">
+                <div class="label-row">
+                  <label for="singleSpeed">Tốc độ đọc</label>
+                  <strong id="singleSpeedVal">1.00x</strong>
+                </div>
+                <input type="range" id="singleSpeed" min="0.5" max="2.0" step="0.05" value="1.0" class="range-input" />
+              </div>
+
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="singleAudioType">Định dạng</label>
+                  <select id="singleAudioType" class="input-select">
+                    <option value="mp3">MP3</option>
+                    <option value="wav">WAV</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="singleBitrate">Bitrate (kbps)</label>
+                  <select id="singleBitrate" class="input-select">
+                    <option value="128">128 kbps</option>
+                    <option value="192">192 kbps</option>
+                    <option value="64">64 kbps</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="singleMaxChunk">Giới hạn ký tự mỗi đoạn</label>
+                <input type="number" id="singleMaxChunk" class="input" min="100" max="10000" value="1500" />
+              </div>
+
+              <label class="checkbox-row">
+                <input type="checkbox" id="singleAutoMerge" checked />
+                <span>Tự động ghép các đoạn thành 1 file hoàn chỉnh (ffmpeg)</span>
+              </label>
+
+              <hr class="divider" />
+              <div class="preset-list-header">
+                <h3>Preset đã lưu</h3>
+              </div>
+              <div id="presetChipList" class="preset-chips"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: BATCH TTS -->
+        <section class="view" id="view-batch">
+          <div class="view-header">
+            <div>
+              <h1>Xử lý hàng loạt (Batch TTS)</h1>
+              <p class="subtitle">Nạp file <code>.txt</code>, <code>.docx</code>, <code>.csv</code>, <code>.xlsx</code> hoặc nhập nhiều dòng để đưa vào hàng đợi tự động.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary btn-sm" id="btnAddBatchRow">+ Thêm dòng</button>
+              <button class="btn btn-primary" id="btnSubmitBatch">Đưa tất cả vào hàng đợi</button>
+            </div>
+          </div>
+
+          <div class="card mb-16">
+            <div class="batch-upload-bar">
+              <div class="file-drop" id="batchDropZone">
+                <input type="file" id="batchFileInput" accept=".txt,.docx,.csv,.xlsx" hidden />
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <div>
+                  <strong>Chọn file hoặc kéo thả vào đây</strong>
+                  <div class="muted small">Hỗ trợ .txt, .docx, .csv (cột title, text), .xlsx</div>
+                </div>
+              </div>
+              <div class="batch-controls">
+                <div class="form-group">
+                  <label for="batchSplitMode">Chế độ tách file TXT/DOCX</label>
+                  <select id="batchSplitMode" class="input-select">
+                    <option value="lines">Mỗi dòng là 1 file</option>
+                    <option value="paragraphs">Mỗi đoạn (cách dòng trống) là 1 file</option>
+                    <option value="auto">Gộp cả file thành 1 mục</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="batchVoice">Giọng chung</label>
+                  <select id="batchVoice" class="input-select"></select>
+                </div>
+                <div class="form-group">
+                  <label for="batchSpeed">Tốc độ</label>
+                  <input type="number" id="batchSpeed" class="input" min="0.5" max="2.0" step="0.05" value="1.0" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="table-header-row">
+              <h3>Danh sách mục chờ đưa vào hàng đợi (<span id="batchCountLabel">0</span>)</h3>
+              <button class="btn btn-ghost btn-sm" id="btnClearBatchList">Xóa danh sách</button>
+            </div>
+            <div id="batchItemsContainer" class="batch-list"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: QUEUE -->
+        <section class="view" id="view-queue">
+          <div class="view-header">
+            <div>
+              <h1>Hàng đợi xử lý (Job Queue)</h1>
+              <p class="subtitle">Theo dõi tiến độ render theo thời gian thực, tạm dừng, tiếp tục, hủy hoặc thử lại tác vụ.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary btn-sm" id="btnQueuePauseAll">Tạm dừng tất cả</button>
+              <button class="btn btn-secondary btn-sm" id="btnQueueResumeAll">Tiếp tục tất cả</button>
+              <button class="btn btn-secondary btn-sm" id="btnQueueRetryFailed">Thử lại mục lỗi</button>
+              <button class="btn btn-danger-outline btn-sm" id="btnQueueCancelAll">Hủy tất cả</button>
+            </div>
+          </div>
+
+          <div class="stats-grid mb-16">
+            <div class="stat-card"><span class="stat-label">Trạng thái Worker</span><strong class="stat-value" id="qWorkerState">Đang nghỉ</strong></div>
+            <div class="stat-card"><span class="stat-label">Đang chờ</span><strong class="stat-value" id="qPendingCount">0</strong></div>
+            <div class="stat-card"><span class="stat-label">Đang xử lý</span><strong class="stat-value text-primary" id="qActiveCount">0</strong></div>
+            <div class="stat-card"><span class="stat-label">Lỗi / Gián đoạn</span><strong class="stat-value text-danger" id="qFailedCount">0</strong></div>
+          </div>
+
+          <div class="card">
+            <div id="queueListContainer"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: HISTORY & STATS -->
+        <section class="view" id="view-history">
+          <div class="view-header">
+            <div>
+              <h1>Lịch sử &amp; Kho file âm thanh</h1>
+              <p class="subtitle">Nghe thử trực tiếp, tải lẻ hoặc nén ZIP hàng loạt, tạo lại tác vụ và theo dõi thống kê.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary btn-sm" id="btnHistoryExportCsv">Xuất CSV</button>
+              <button class="btn btn-secondary btn-sm" id="btnHistoryExportJson">Xuất JSON</button>
+              <button class="btn btn-secondary btn-sm" id="btnHistoryZip" disabled>Tải ZIP đã chọn</button>
+              <button class="btn btn-danger-outline btn-sm" id="btnHistoryBulkDelete" disabled>Xóa đã chọn</button>
+            </div>
+          </div>
+
+          <div class="stats-grid mb-16">
+            <div class="stat-card"><span class="stat-label">Ký tự hôm nay / 7 ngày</span><strong class="stat-value" id="statCharsPeriod">0 / 0</strong></div>
+            <div class="stat-card"><span class="stat-label">Tổng ký tự (30 ngày)</span><strong class="stat-value" id="statCharsMonth">0</strong></div>
+            <div class="stat-card"><span class="stat-label">Thành công / Lỗi</span><strong class="stat-value" id="statSuccessFail">0 / 0</strong></div>
+            <div class="stat-card"><span class="stat-label">Dung lượng output / logs</span><strong class="stat-value" id="statDiskUsage">0 B / 0 B</strong></div>
+          </div>
+
+          <div class="card mb-16">
+            <div class="filter-bar">
+              <input type="text" id="histSearch" class="input" placeholder="Tìm theo tiêu đề, nội dung hoặc Job ID..." />
+              <select id="histVoiceFilter" class="input-select">
+                <option value="">Tất cả giọng đọc</option>
+              </select>
+              <select id="histStatusFilter" class="input-select">
+                <option value="">Tất cả trạng thái</option>
+                <option value="completed">Hoàn tất</option>
+                <option value="failed">Lỗi</option>
+                <option value="interrupted">Gián đoạn</option>
+                <option value="cancelled">Đã hủy</option>
+              </select>
+              <input type="date" id="histDateFrom" class="input" title="Từ ngày" />
+              <input type="date" id="histDateTo" class="input" title="Đến ngày" />
+              <button class="btn btn-primary btn-sm" id="btnHistFilter">Lọc</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:36px"><input type="checkbox" id="histSelectAll" aria-label="Chọn tất cả" /></th>
+                    <th>Tiêu đề &amp; Văn bản</th>
+                    <th>Giọng / Tốc độ</th>
+                    <th>Ký tự / Thời lượng</th>
+                    <th>Trạng thái</th>
+                    <th>Thời gian</th>
+                    <th style="width:210px">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="historyTableBody"></tbody>
+              </table>
+            </div>
+            <div id="historyEmptyState" class="empty-state" hidden>
+              <p>Chưa có lịch sử chuyển đổi nào phù hợp bộ lọc.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: AUTH & TOKEN MANAGEMENT -->
+        <section class="view" id="view-auth">
+          <div class="view-header">
+            <div>
+              <h1>Quản lý Xác thực &amp; Token (Keycloak)</h1>
+              <p class="subtitle">Theo dõi hạn JWT cục bộ, tự động gia hạn qua <code>refresh-token</code> và quản lý nhiều profile tài khoản.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary btn-sm" id="btnTestToken">Kiểm tra kết nối / Test Token</button>
+              <button class="btn btn-primary btn-sm" id="btnRefreshTokenNow">Làm mới token ngay</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2 class="card-title">Trạng thái Profile đang hoạt động</h2>
+              <div id="authStatusCard" class="auth-status-box"></div>
+
+              <hr class="divider" />
+              <div class="label-row mb-8">
+                <h3>Danh sách Profile</h3>
+                <button class="btn btn-secondary btn-sm" id="btnNewProfile">+ Thêm Profile</button>
+              </div>
+              <div id="authProfileList" class="profile-list"></div>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">Cập nhật Token cho Profile đang chọn</h2>
+              <p class="muted small mb-12">Token được lưu tách biệt trong <code>data/tokens.json</code> bằng cơ chế ghi atomic và luôn được che (mask) trên giao diện/log.</p>
+
+              <div class="form-group">
+                <label for="authProfileName">Tên Profile</label>
+                <input type="text" id="authProfileName" class="input" placeholder="Ví dụ: Tài khoản chính" />
+              </div>
+              <div class="form-group">
+                <label for="authAccessToken">Access Token (có thể dán kèm hoặc không kèm "Bearer ")</label>
+                <textarea id="authAccessToken" class="textarea font-mono" rows="3" placeholder="Để trống nếu giữ nguyên access_token hiện tại..."></textarea>
+              </div>
+              <div class="form-group">
+                <label for="authRefreshToken">Refresh Token (giá trị cookie <code>aivoice_refresh_token</code>)</label>
+                <textarea id="authRefreshToken" class="textarea font-mono" rows="3" placeholder="Để trống nếu giữ nguyên refresh_token hiện tại..."></textarea>
+              </div>
+              <div class="form-group">
+                <label for="authRefreshPayload">Refresh Payload JSON (theo tab Payload của <code>refresh-token</code>)</label>
+                <textarea id="authRefreshPayload" class="textarea font-mono" rows="2" placeholder='{}'></textarea>
+              </div>
+              <div class="form-actions">
+                <span class="muted small">Tự động làm mới khi còn dưới 10 phút hoặc gặp 401.</span>
+                <button class="btn btn-primary" id="btnSaveTokens">Lưu Token</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 6: LOGS -->
+        <section class="view" id="view-logs">
+          <div class="view-header">
+            <div>
+              <h1>Nhật ký hệ thống (Persistent Logs)</h1>
+              <p class="subtitle">Xem, tìm kiếm, tải về hoặc dọn dẹp các file log xoay vòng trong <code>logs/</code> (mọi token nhạy cảm đã được tự động che).</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary btn-sm" id="btnRefreshLogFiles">Tải lại danh sách</button>
+            </div>
+          </div>
+
+          <div class="grid-1-2">
+            <div class="card">
+              <h2 class="card-title">Danh sách file log</h2>
+              <div id="logFileList" class="log-file-list"></div>
+            </div>
+            <div class="card">
+              <div class="label-row mb-12">
+                <h2 class="card-title" id="logViewerTitle">Chọn một file log để xem</h2>
+                <div class="header-actions">
+                  <button class="btn btn-secondary btn-sm" id="btnDownloadCurrentLog" disabled>Tải .log</button>
+                  <button class="btn btn-danger-outline btn-sm" id="btnDeleteCurrentLog" disabled>Xóa / Làm trống</button>
+                </div>
+              </div>
+              <div class="filter-bar mb-12">
+                <input type="text" id="logSearchInput" class="input" placeholder="Tìm từ khóa trong log..." />
+                <select id="logLevelFilter" class="input-select">
+                  <option value="">Mọi cấp độ</option>
+                  <option value="ERROR">ERROR</option>
+                  <option value="WARNING">WARNING</option>
+                  <option value="SUCCESS">SUCCESS</option>
+                  <option value="INFO">INFO</option>
+                  <option value="DEBUG">DEBUG</option>
+                </select>
+                <button class="btn btn-primary btn-sm" id="btnApplyLogFilter">Lọc</button>
+              </div>
+              <pre class="log-viewer" id="logFileContent">Chưa chọn file log nào.</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 7: SETTINGS & DICTIONARY -->
+        <section class="view" id="view-settings">
+          <div class="view-header">
+            <div>
+              <h1>Cài đặt Hệ thống &amp; Từ điển Phát âm</h1>
+              <p class="subtitle">Tùy chỉnh thư mục đầu ra, tốc độ hàng đợi, quy tắc đặt tên, từ điển thay thế phát âm và bảo trì.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-secondary btn-sm" id="btnExportSettings">Xuất JSON</button>
+              <button class="btn btn-secondary btn-sm" id="btnImportSettings">Nhập JSON</button>
+              <input type="file" id="importSettingsInput" accept=".json" hidden />
+              <button class="btn btn-primary btn-sm" id="btnSaveSettings">Lưu Cài đặt</button>
+            </div>
+          </div>
+
+          <div class="grid-2 mb-16">
+            <div class="card">
+              <h2 class="card-title">Đầu ra &amp; Tách đoạn</h2>
+              <div class="form-group">
+                <label for="setOutputDir">Thư mục xuất file âm thanh</label>
+                <input type="text" id="setOutputDir" class="input font-mono" />
+              </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="setNamingPattern">Quy tắc đặt tên</label>
+                  <input type="text" id="setNamingPattern" class="input font-mono" placeholder="{date}_{index}_{slug}" />
+                  <small class="muted">Biến: {prefix}, {date}, {time}, {index}, {slug}</small>
+                </div>
+                <div class="form-group">
+                  <label for="setPrefix">Tiền tố (prefix)</label>
+                  <input type="text" id="setPrefix" class="input" />
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="setConflictPolicy">Khi trùng tên file</label>
+                  <select id="setConflictPolicy" class="input-select">
+                    <option value="increment">Tự tăng số (_2, _3...)</option>
+                    <option value="timestamp">Thêm giờ phút giây</option>
+                    <option value="overwrite">Ghi đè file cũ</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="setMaxChunkChars">Giới hạn ký tự cắt đoạn</label>
+                  <input type="number" id="setMaxChunkChars" class="input" min="100" max="10000" />
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="setFfmpegPath">Đường dẫn ffmpeg (để trống để tự tìm trong PATH)</label>
+                <input type="text" id="setFfmpegPath" class="input font-mono" placeholder="Ví dụ: C:\ffmpeg\bin\ffmpeg.exe" />
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" id="setAutoMerge" />
+                <span>Mặc định tự động ghép các đoạn bằng ffmpeg</span>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="setNormalizeText" />
+                <span>Tự động chuẩn hóa văn bản (xóa khoảng trắng/ký tự lỗi)</span>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="setApplyDict" />
+                <span>Áp dụng từ điển thay thế phát âm</span>
+              </label>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">Hàng đợi, Mạng &amp; Bảo trì</h2>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="setInitialWait">Chờ sau khi gửi (giây)</label>
+                  <input type="number" id="setInitialWait" class="input" min="0" max="60" step="0.5" />
+                </div>
+                <div class="form-group">
+                  <label for="setPollInterval">Chu kỳ kiểm tra progress (giây)</label>
+                  <input type="number" id="setPollInterval" class="input" min="0.5" max="30" step="0.5" />
+                </div>
+                <div class="form-group">
+                  <label for="setMaxPolls">Số lần poll tối đa</label>
+                  <input type="number" id="setMaxPolls" class="input" min="1" max="300" />
+                </div>
+                <div class="form-group">
+                  <label for="setTimeout">Timeout HTTP (giây)</label>
+                  <input type="number" id="setTimeout" class="input" min="5" max="120" />
+                </div>
+                <div class="form-group">
+                  <label for="setDelayBetween">Độ trễ giữa các request (giây)</label>
+                  <input type="number" id="setDelayBetween" class="input" min="0" max="60" step="0.5" />
+                </div>
+                <div class="form-group">
+                  <label for="setMaxRetries">Số lần retry (Exponential Backoff)</label>
+                  <input type="number" id="setMaxRetries" class="input" min="0" max="10" />
+                </div>
+                <div class="form-group">
+                  <label for="setLogDays">Số ngày giữ log</label>
+                  <input type="number" id="setLogDays" class="input" min="1" max="365" />
+                </div>
+                <div class="form-group">
+                  <label for="setHistoryDays">Số ngày giữ lịch sử</label>
+                  <input type="number" id="setHistoryDays" class="input" min="1" max="3650" />
+                </div>
+              </div>
+              <hr class="divider" />
+              <div class="maintenance-box">
+                <div>
+                  <strong>Dọn dẹp bộ nhớ tạm &amp; tác vụ lỗi</strong>
+                  <div class="muted small">Giải phóng các file đoạn lẻ trung gian trong <code>temp/</code>.</div>
+                </div>
+                <button class="btn btn-danger-outline btn-sm" id="btnCleanupTemp">Dọn dẹp temp/</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pronunciation Dictionary -->
+          <div class="card">
+            <h2 class="card-title">Từ điển thay thế phát âm</h2>
+            <p class="muted small mb-12">Tự động thay thế từ viết tắt, ký hiệu hoặc từ nước ngoài trước khi gửi tới Vbee (ví dụ: <code>AI</code> → <code>ây ai</code>, <code>VNĐ</code> → <code>Việt Nam đồng</code>).</p>
+            <div class="dict-form">
+              <input type="text" id="dictSource" class="input" placeholder="Từ gốc (VD: AI, TP.HCM)" />
+              <input type="text" id="dictReplace" class="input" placeholder="Cách đọc thay thế (VD: ây ai, Thành phố Hồ Chí Minh)" />
+              <label class="checkbox-inline"><input type="checkbox" id="dictRegex" /> Regex</label>
+              <label class="checkbox-inline"><input type="checkbox" id="dictCase" /> Phân biệt hoa/thường</label>
+              <button class="btn btn-primary btn-sm" id="btnAddDict">Thêm / Cập nhật</button>
+            </div>
+            <div id="dictListContainer" class="dict-list mt-12"></div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Integrated Audio Player Bar -->
+      <div class="audio-bar" id="audioPlayerBar" hidden>
+        <div class="audio-info">
+          <strong id="audioPlayerTitle">Chưa phát file nào</strong>
+          <span class="muted small" id="audioPlayerMeta"></span>
+        </div>
+        <audio id="audioElement" controls preload="metadata"></audio>
+        <div class="audio-extra">
+          <select id="audioPlaybackRate" class="input-select input-sm" title="Tốc độ phát">
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+          <button class="icon-btn" id="btnCloseAudioBar" title="Đóng trình phát">✕</button>
+        </div>
+      </div>
+
+      <!-- Dockable Multi-Tab Console -->
+      <section class="console-dock collapsed" id="consoleDock" aria-label="Bảng điều khiển Console">
+        <div class="console-resizer" id="consoleResizer" title="Kéo để thay đổi chiều cao"></div>
+        <div class="console-header">
+          <div class="console-tabs" role="tablist">
+            <button class="console-tab active" data-ctab="app">Live App Console</button>
+            <button class="console-tab" data-ctab="http">API / HTTP Inspector</button>
+            <button class="console-tab" data-ctab="queue">Queue &amp; Worker Monitor</button>
+            <button class="console-tab" data-ctab="auth">Auth &amp; Token Events</button>
+            <button class="console-tab" data-ctab="diag">Quick Diagnostics</button>
+          </div>
+          <div class="console-actions">
+            <button class="icon-btn" id="btnConsolePause" title="Tạm dừng/Tiếp tục luồng log">⏸</button>
+            <button class="icon-btn" id="btnConsoleCopy" title="Sao chép nội dung tab hiện tại">📋</button>
+            <button class="icon-btn" id="btnConsoleClear" title="Xóa màn hình tab hiện tại">🗑</button>
+            <button class="icon-btn" id="btnConsoleMaximize" title="Phóng to toàn màn hình">⛶</button>
+            <button class="icon-btn" id="btnConsoleCollapse" title="Thu gọn / Mở rộng">▾</button>
+          </div>
+        </div>
+
+        <div class="console-body">
+          <!-- Tab 1: Live App Console -->
+          <div class="console-pane active" id="cpane-app">
+            <div class="console-filter-bar">
+              <select id="cAppLevel" class="input-select input-sm">
+                <option value="">Tất cả Level</option>
+                <option value="DEBUG">DEBUG</option>
+                <option value="INFO">INFO</option>
+                <option value="SUCCESS">SUCCESS</option>
+                <option value="WARNING">WARNING</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+              <input type="text" id="cAppModule" class="input input-sm" placeholder="Lọc module..." />
+              <input type="text" id="cAppKeyword" class="input input-sm" placeholder="Tìm từ khóa..." />
+              <span class="muted small" id="cScrollHint">Tự cuộn: Bật</span>
+            </div>
+            <div class="console-stream" id="cAppStream"></div>
+          </div>
+
+          <!-- Tab 2: API / HTTP Inspector -->
+          <div class="console-pane" id="cpane-http">
+            <div class="http-split">
+              <div class="http-list" id="cHttpList"></div>
+              <div class="http-detail" id="cHttpDetail">
+                <div class="muted small">Chọn một request bên trái để xem chi tiết JSON (token &amp; cookie đã được che).</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Queue & Worker Monitor -->
+          <div class="console-pane" id="cpane-queue">
+            <div class="monitor-strip" id="cQueueSummary"></div>
+            <div class="console-stream" id="cQueueStream"></div>
+          </div>
+
+          <!-- Tab 4: Auth & Token Events -->
+          <div class="console-pane" id="cpane-auth">
+            <div class="console-stream" id="cAuthStream"></div>
+          </div>
+
+          <!-- Tab 5: Quick Diagnostics -->
+          <div class="console-pane" id="cpane-diag">
+            <div class="diag-chips">
+              <button class="chip-btn" data-diag="help">help</button>
+              <button class="chip-btn" data-diag="status">status</button>
+              <button class="chip-btn" data-diag="check-token">check-token</button>
+              <button class="chip-btn" data-diag="refresh">refresh</button>
+              <button class="chip-btn" data-diag="test-api">test-api</button>
+              <button class="chip-btn" data-diag="stats">stats</button>
+              <button class="chip-btn" data-diag="clear-temp">clear-temp</button>
+              <button class="chip-btn" data-diag="export-diag">export-diag</button>
+            </div>
+            <div class="console-stream diag-output" id="cDiagOutput">
+              <div class="c-line muted">Gõ lệnh chẩn đoán an toàn bên dưới hoặc bấm nút gợi ý phía trên (không chạy lệnh shell tùy ý).</div>
+            </div>
+            <form class="diag-form" id="cDiagForm">
+              <span class="diag-prompt">&gt;</span>
+              <input type="text" id="cDiagInput" class="diag-input" placeholder="Nhập lệnh: help, status, check-token, refresh, test-api, stats, clear-temp, export-diag" autocomplete="off" />
+              <button type="submit" class="btn btn-primary btn-sm">Chạy</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Custom Modal Root (Zero browser alert/confirm/prompt) -->
+  <div class="modal-backdrop" id="customModalBackdrop" hidden role="dialog" aria-modal="true" aria-labelledby="customModalTitle">
+    <div class="modal-card" id="customModalCard">
+      <div class="modal-header">
+        <div class="modal-icon" id="customModalIcon"></div>
+        <h3 class="modal-title" id="customModalTitle">Thông báo</h3>
+        <button class="icon-btn" id="customModalClose" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body" id="customModalBody"></div>
+      <div class="modal-tech" id="customModalTechWrap" hidden>
+        <button type="button" class="link-btn" id="customModalTechToggle">Xem chi tiết kỹ thuật ▾</button>
+        <pre class="modal-tech-pre" id="customModalTechPre" hidden></pre>
+      </div>
+      <div class="modal-extra" id="customModalExtra" hidden></div>
+      <div class="modal-footer" id="customModalFooter"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/toast.js"></script>
+  <script src="/static/js/modal.js"></script>
+  <script src="/static/js/console.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+*.spec
+
+# Sensitive data & runtime artifacts
+.env
+data/
+output/
+temp/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+vbee_auth.json
+vbee_token.txt
+vbee_profile/
+
+# Keep empty folder structure via .gitkeep
+!data/.gitkeep
+!output/.gitkeep
+!temp/.gitkeep
+!logs/.gitkeep
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
