@@ -23,6 +23,7 @@
   "watermark": {
     "enabled": true,
     "engine": "auto",
+    "whisper_model": "base",
     "scan_mode": "full",
     "padding_ms": 80,
     "silence_db": -32,

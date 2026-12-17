@@ -1,8 +1,10 @@
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -170,6 +172,7 @@ class WatermarkRemover:
         self.logger = logger
         self._session = http_session or requests.Session()
         self._whisper_model = None
+        self._model_lock = threading.Lock()
 
     def _get_ffmpeg(self) -> Optional[str]:
         merger = AudioMerger(self.config.get("maintenance", "ffmpeg_path", ""))
@@ -360,8 +363,26 @@ class WatermarkRemover:
         except ImportError:
             return None
 
-        if self._whisper_model is None:
-            self._whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+        with self._model_lock:
+            if self._whisper_model is None:
+                model_size = (
+                    os.getenv("WHISPER_MODEL", "").strip()
+                    or str(self.config.get("watermark", "whisper_model", "base") or "base").strip()
+                )
+                cpu_threads = int(os.getenv("WHISPER_CPU_THREADS", "0") or 0)
+                model_dir = self.config.data_dir / "whisper_models"
+                model_dir.mkdir(parents=True, exist_ok=True)
+                self.logger.info(
+                    "Watermark",
+                    f"Đang nạp model faster-whisper '{model_size}' (CPU int8, cache: {model_dir})...",
+                )
+                self._whisper_model = WhisperModel(
+                    model_size,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=cpu_threads,
+                    download_root=str(model_dir),
+                )
 
         segments, _ = self._whisper_model.transcribe(str(audio_path), language="vi", vad_filter=True)
         hits: List[WatermarkHit] = []

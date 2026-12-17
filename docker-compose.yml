@@ -13,6 +13,8 @@ services:
       - VBEE_HOST=0.0.0.0
       - VBEE_PORT=5055
       - VBEE_OPEN_BROWSER=false
+      - WHISPER_MODEL=base
+      - HF_HUB_DISABLE_SYMLINKS_WARNING=1
     volumes:
       - ./data:/app/data
       - ./output:/app/output
