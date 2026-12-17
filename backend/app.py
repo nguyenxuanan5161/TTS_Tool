@@ -4,6 +4,7 @@ from typing import Optional
 
 from flask import Flask, jsonify, render_template
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from backend.config_manager import ConfigManager, get_base_dir
 from backend.routes import api_auth, api_history, api_system, api_tts
@@ -36,6 +37,7 @@ def create_app(base_dir: Optional[Path] = None, start_worker: bool = True) -> Fl
     )
     app.config["JSON_AS_ASCII"] = False
     app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20MB upload limit
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
     config = ConfigManager(base_dir=root)
     logger = LoggerService(
@@ -78,6 +80,10 @@ def create_app(base_dir: Optional[Path] = None, start_worker: bool = True) -> Fl
     @app.get("/favicon.ico")
     def favicon():
         return app.send_static_file("img/favicon.ico")
+
+    @app.get("/health")
+    def health():
+        return jsonify({"ok": True, "status": "healthy"})
 
     # Global exception handlers
     @app.errorhandler(ValueError)

@@ -1,0 +1,26 @@
+services:
+  vbee-tts:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vbee-tts-tool
+    restart: unless-stopped
+    ports:
+      # Only bind to localhost; Nginx reverse proxy handles public HTTPS traffic on ahntts.io.vn
+      - "127.0.0.1:5055:5055"
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - VBEE_HOST=0.0.0.0
+      - VBEE_PORT=5055
+      - VBEE_OPEN_BROWSER=false
+    volumes:
+      - ./data:/app/data
+      - ./output:/app/output
+      - ./logs:/app/logs
+      - ./temp:/app/temp
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5055/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

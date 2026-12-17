@@ -1,0 +1,22 @@
+# Optional systemd service if you prefer running directly with Python venv (without Docker)
+# Copy to: /etc/systemd/system/vbee-tts.service
+# Enable:  sudo systemctl daemon-reload && sudo systemctl enable --now vbee-tts
+
+[Unit]
+Description=Vbee TTS Tool (ahntts.io.vn)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/vbee-tts-tool
+Environment="VBEE_HOST=127.0.0.1"
+Environment="VBEE_PORT=5055"
+Environment="VBEE_OPEN_BROWSER=false"
+Environment="TZ=Asia/Ho_Chi_Minh"
+ExecStart=/opt/vbee-tts-tool/.venv/bin/gunicorn --bind 127.0.0.1:5055 --workers 1 --threads 8 --timeout 180 --graceful-timeout 30 wsgi:app
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
