@@ -21,6 +21,33 @@ class VbeeAPIError(RuntimeError):
     """Raised when Vbee API returns a non-recoverable error."""
 
 
+class QuotaExceededError(VbeeAPIError):
+    """Raised when a Vbee account has insufficient character quota / limit."""
+
+
+_QUOTA_ERROR_KEYWORDS = (
+    "quota",
+    "character",
+    "characters",
+    "hết ký tự",
+    "không đủ ký tự",
+    "không đủ",
+    "hạn mức",
+    "credit",
+    "insufficient",
+    "limit exceeded",
+    "exceeded",
+    "balance",
+)
+
+
+def _is_quota_error(status_code: int, body: Any) -> bool:
+    if status_code in (402, 403):
+        return True
+    text = str(body or "").lower()
+    return any(kw in text for kw in _QUOTA_ERROR_KEYWORDS)
+
+
 class VbeeClient:
     """
     Vbee TTS API client faithfully implementing the workflow in test.py:
@@ -62,6 +89,7 @@ class VbeeClient:
         url: str,
         json_payload: Optional[Dict[str, Any]] = None,
         job_id: Optional[str] = None,
+        profile_id: Optional[str] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> requests.Response:
         max_retries = int(self.config.get("queue", "max_retries", 3))
@@ -76,7 +104,7 @@ class VbeeClient:
             if is_cancelled and is_cancelled():
                 raise JobCancelledError("Tác vụ đã bị hủy bởi người dùng")
 
-            raw_token = self.auth.get_access_token(auto_refresh=True)
+            raw_token = self.auth.get_access_token(auto_refresh=True, profile_id=profile_id)
             headers = {**VBEE_BASE_HEADERS, "Authorization": f"Bearer {raw_token}"}
             t0 = time.perf_counter()
 
@@ -114,7 +142,7 @@ class VbeeClient:
                             f"Gặp 401 Unauthorized ({url}) — tự động làm mới token lần {auth_retries_used}/{max_401_retries}",
                             job_id=job_id,
                         )
-                        self.auth.refresh_access_token(previous_token=raw_token)
+                        self.auth.refresh_access_token(profile_id=profile_id, previous_token=raw_token)
                         continue
                     raise AuthError(
                         "Token đã hết hạn hoặc bị từ chối (401 Unauthorized) sau khi đã thử làm mới."
@@ -169,6 +197,7 @@ class VbeeClient:
         bitrate: int = 128,
         client_pause: Optional[Dict[str, float]] = None,
         job_id: Optional[str] = None,
+        profile_id: Optional[str] = None,
         on_status: Optional[Callable[[str, int, str], None]] = None,
         on_poll: Optional[Callable[[int, int, str], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
@@ -200,6 +229,7 @@ class VbeeClient:
             SYNTHESIS_URL,
             json_payload=payload,
             job_id=job_id,
+            profile_id=profile_id,
             is_cancelled=is_cancelled,
         )
 
@@ -209,6 +239,8 @@ class VbeeClient:
             raise VbeeAPIError(f"API synthesis trả về dữ liệu không phải JSON (HTTP {res.status_code})") from exc
 
         if res_data.get("status") != 1:
+            if _is_quota_error(res.status_code, res_data):
+                raise QuotaExceededError(f"Tài khoản hết hạn mức ký tự: {res_data}")
             raise VbeeAPIError(f"Lỗi tạo synthesis: {res_data}")
 
         request_id = (res_data.get("result") or {}).get("request_id")
@@ -236,6 +268,7 @@ class VbeeClient:
                 "GET",
                 progress_url,
                 job_id=job_id,
+                profile_id=profile_id,
                 is_cancelled=is_cancelled,
             )
             try:
@@ -273,6 +306,7 @@ class VbeeClient:
                     "GET",
                     REQUESTS_LIST_URL,
                     job_id=job_id,
+                    profile_id=profile_id,
                     is_cancelled=is_cancelled,
                 )
                 try:

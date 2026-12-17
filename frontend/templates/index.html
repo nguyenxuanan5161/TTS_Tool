@@ -185,7 +185,7 @@
 
               <div class="form-group">
                 <label for="singleMaxChunk">Giới hạn ký tự mỗi đoạn</label>
-                <input type="number" id="singleMaxChunk" class="input" min="100" max="10000" value="1500" />
+                <input type="number" id="singleMaxChunk" class="input" min="100" max="10000" value="3000" />
               </div>
 
               <label class="checkbox-row">
@@ -365,21 +365,39 @@
               <div id="authStatusCard" class="auth-status-box"></div>
 
               <hr class="divider" />
+              <div id="authQuotaSummary" class="auth-status-box mb-12"></div>
               <div class="label-row mb-8">
-                <h3>Danh sách Profile</h3>
-                <button class="btn btn-secondary btn-sm" id="btnNewProfile">+ Thêm Profile</button>
+                <h3>Danh sách Tài khoản &amp; Hạn mức</h3>
+                <div class="header-actions">
+                  <button class="btn btn-secondary btn-sm" id="btnResetAllQuotas" title="Nạp lại hạn mức mặc định cho tất cả tài khoản">↻ Nạp lại hạn mức</button>
+                  <button class="btn btn-secondary btn-sm" id="btnNewProfile">+ Thêm Profile</button>
+                </div>
               </div>
               <div id="authProfileList" class="profile-list"></div>
             </div>
 
             <div class="card">
-              <h2 class="card-title">Cập nhật Token cho Profile đang chọn</h2>
+              <h2 class="card-title">Cập nhật Token &amp; Hạn mức cho Profile đang chọn</h2>
               <p class="muted small mb-12">Token được lưu tách biệt trong <code>data/tokens.json</code> bằng cơ chế ghi atomic và luôn được che (mask) trên giao diện/log.</p>
 
               <div class="form-group">
                 <label for="authProfileName">Tên Profile</label>
                 <input type="text" id="authProfileName" class="input" placeholder="Ví dụ: Tài khoản chính" />
               </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="authQuotaLimit">Hạn mức tối đa (ký tự)</label>
+                  <input type="number" id="authQuotaLimit" class="input" min="0" max="10000000" value="3000" />
+                </div>
+                <div class="form-group">
+                  <label for="authQuotaRemaining">Ký tự còn lại</label>
+                  <input type="number" id="authQuotaRemaining" class="input" min="0" max="10000000" value="3000" />
+                </div>
+              </div>
+              <label class="checkbox-row mb-12">
+                <input type="checkbox" id="authProfileEnabled" checked />
+                <span>Bật tài khoản này trong nhóm tự động phân bổ hạn mức (Best-Fit)</span>
+              </label>
               <div class="form-group">
                 <label for="authAccessToken">Access Token (có thể dán kèm hoặc không kèm "Bearer ")</label>
                 <textarea id="authAccessToken" class="textarea font-mono" rows="3" placeholder="Để trống nếu giữ nguyên access_token hiện tại..."></textarea>
@@ -505,6 +523,15 @@
                 <input type="checkbox" id="setApplyDict" />
                 <span>Áp dụng từ điển thay thế phát âm</span>
               </label>
+              <hr class="divider" />
+              <label class="checkbox-row">
+                <input type="checkbox" id="setAutoSwitchAccount" />
+                <span>Tự động chọn tài khoản còn hạn mức (Best-Fit tiết kiệm)</span>
+              </label>
+              <label class="checkbox-row">
+                <input type="checkbox" id="setAdaptiveQuotaChunk" />
+                <span>Cắt thích ứng theo hạn mức còn lại (không cắt giữa câu/giữa chữ)</span>
+              </label>
             </div>
 
             <div class="card">
@@ -551,6 +578,42 @@
                 </div>
                 <button class="btn btn-danger-outline btn-sm" id="btnCleanupTemp">Dọn dẹp temp/</button>
               </div>
+            </div>
+          </div>
+
+          <!-- Background Watermark Removal -->
+          <div class="card mb-16">
+            <h2 class="card-title">Dò &amp; Xoá Watermark Ngầm (Trước khi gộp file)</h2>
+            <p class="muted small mb-12">Tự động nhận dạng giọng nói các đoạn âm thanh và cắt bỏ đoạn chứa từ khoá watermark Vbee Free bằng <code>ffmpeg</code> trước khi gộp file.</p>
+            <div class="grid-2 mb-12">
+              <div>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="setWatermarkEnabled" />
+                  <span>Bật tự động dò &amp; xoá watermark ngầm</span>
+                </label>
+              </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="setWatermarkEngine">Engine nhận dạng</label>
+                  <select id="setWatermarkEngine" class="input-select">
+                    <option value="auto">Tự động (Whisper → Google STT)</option>
+                    <option value="google_stt">ffmpeg + Google STT (vi-VN)</option>
+                    <option value="faster_whisper">faster-whisper (Offline)</option>
+                    <option value="openai_whisper">openai-whisper (Offline)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="setWatermarkScanMode">Phạm vi quét</label>
+                  <select id="setWatermarkScanMode" class="input-select">
+                    <option value="full">Toàn bộ file</option>
+                    <option value="edges">Chỉ đầu &amp; cuối (25s)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="setWatermarkKeywords">Danh sách từ khoá Watermark (mỗi từ khoá 1 dòng)</label>
+              <textarea id="setWatermarkKeywords" class="textarea font-mono" rows="5" placeholder="Mỗi từ khoá một dòng..."></textarea>
             </div>
           </div>
 

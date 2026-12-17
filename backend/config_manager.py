@@ -66,10 +66,49 @@ class ConfigManager:
                     "majorBreak": 0.3,
                     "paragraphBreak": 0.6,
                 },
-                "max_chunk_chars": 1500,
+                "max_chunk_chars": 3000,
                 "auto_merge_chunks": True,
                 "normalize_text": True,
                 "apply_dictionary": True,
+            },
+            "watermark": {
+                "enabled": True,
+                "engine": "auto",
+                "scan_mode": "full",
+                "padding_ms": 80,
+                "silence_db": -32,
+                "min_silence_sec": 0.25,
+                "keywords": [
+                    "vb chấm vn",
+                    "vbee",
+                    "v bee",
+                    "công nghệ ai",
+                    "trí tuệ nhân tạo",
+                    "tổng hợp từ",
+                    "truyện được tải",
+                    "full.vn",
+                    "ngọc huyền",
+                    "phú hòa",
+                    "mạnh dũng",
+                    "tạch tù spích",
+                    "tách tù spích",
+                    "tex tu bít",
+                    "giọng đọc nhân tạo",
+                    "trải nghiệm công nghệ",
+                    "bản quyền thuộc về",
+                    "vb",
+                    "vn",
+                    "Giọng đọc được tạo bởi",
+                    "VB-TRIM-VN",
+                    "vB-VN",
+                    "vB-Trim",
+                    "được tạo bởi vB",
+                    "Vbee",
+                    "bản quyền",
+                    "liên hệ studio",
+                    "vB",
+                    "Vb",
+                ],
             },
             "queue": {
                 "initial_wait_seconds": 10.0,
@@ -86,6 +125,9 @@ class ConfigManager:
                 "auto_refresh_margin_seconds": 600,
                 "max_401_retries": 1,
                 "default_refresh_payload": {},
+                "auto_switch_account": True,
+                "adaptive_chunking_by_quota": True,
+                "default_account_quota": 3000,
             },
             "output": {
                 "directory": "output",
@@ -144,8 +186,19 @@ class ConfigManager:
             updated = _deep_merge(self._config, patch)
             # Basic validation
             tts = updated.get("tts", {})
-            tts["max_chunk_chars"] = max(100, min(10000, int(tts.get("max_chunk_chars", 1500))))
+            tts["max_chunk_chars"] = max(100, min(10000, int(tts.get("max_chunk_chars", 3000))))
             tts["default_speed"] = max(0.5, min(2.0, float(tts.get("default_speed", 1.0))))
+            wm = updated.get("watermark", {})
+            if isinstance(wm, dict):
+                wm["enabled"] = bool(wm.get("enabled", True))
+                wm["padding_ms"] = max(0, min(1000, int(wm.get("padding_ms", 80))))
+                if isinstance(wm.get("keywords"), list):
+                    wm["keywords"] = [str(k).strip() for k in wm["keywords"] if str(k).strip()]
+            auth_cfg = updated.get("auth", {})
+            if isinstance(auth_cfg, dict):
+                auth_cfg["auto_switch_account"] = bool(auth_cfg.get("auto_switch_account", True))
+                auth_cfg["adaptive_chunking_by_quota"] = bool(auth_cfg.get("adaptive_chunking_by_quota", True))
+                auth_cfg["default_account_quota"] = max(100, min(10000000, int(auth_cfg.get("default_account_quota", 3000))))
             q = updated.get("queue", {})
             q["initial_wait_seconds"] = max(0.0, min(60.0, float(q.get("initial_wait_seconds", 10.0))))
             q["poll_interval_seconds"] = max(0.5, min(30.0, float(q.get("poll_interval_seconds", 2.0))))

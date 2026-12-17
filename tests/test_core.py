@@ -9,10 +9,24 @@ from unittest.mock import MagicMock
 
 from backend.app import create_app
 from backend.config_manager import ConfigManager
+from backend.services.audio_merger import AudioMerger
 from backend.services.auth_token import AuthTokenManager
+from backend.services.db import Database
 from backend.services.logger_service import LoggerService
-from backend.services.text_processor import apply_pronunciation_dict, normalize_text, smart_chunk_text
+from backend.services.text_processor import (
+    apply_pronunciation_dict,
+    normalize_text,
+    smart_chunk_text,
+    smart_take_chunk,
+)
+from backend.services.tts_queue import TTSQueueService
 from backend.services.vbee_client import VbeeClient
+from backend.services.watermark_remover import (
+    DEFAULT_WATERMARK_KEYWORDS,
+    WatermarkRemover,
+    compute_keep_intervals,
+    match_watermark_keyword,
+)
 from backend.utils.security import redact_text, safe_resolve_under
 
 
@@ -231,6 +245,157 @@ class CoreTests(unittest.TestCase):
             self.assertIsNone(svcs["db"].get_job("job_del_1"))
         finally:
             svcs["logger"].close()
+
+    def test_3000_char_lossless_chunking_with_vietnamese_quotes(self):
+        sentence = 'Anh ấy mỉm cười nói: "Hôm nay trời đẹp lắm, chúng ta cùng đi dạo nhé!" Rồi cả hai bước ra ngoài phố. '
+        long_text = (sentence * 70).strip()  # ~7200 chars
+        chunks = smart_chunk_text(long_text, max_chars=3000)
+        self.assertEqual(len(chunks), 3)
+        for ch in chunks:
+            self.assertLessEqual(len(ch), 3000)
+            # Must end cleanly on sentence punctuation or closing quote
+            self.assertRegex(ch, r'[.!?…"\'”’)\]]$')
+        self.assertEqual(" ".join(chunks).split(), long_text.split())
+
+        # Also test smart_take_chunk lossless iteration
+        rem = long_text
+        taken_all = []
+        while rem:
+            part, rem = smart_take_chunk(rem, 1200)
+            self.assertLessEqual(len(part), 1200)
+            taken_all.append(part)
+        self.assertEqual(" ".join(taken_all).split(), long_text.split())
+
+    def test_watermark_keyword_matching_and_ffmpeg_cut(self):
+        # Positive matches across user keywords
+        self.assertIsNotNone(match_watermark_keyword("Giọng đọc được tạo bởi vb chấm vn", DEFAULT_WATERMARK_KEYWORDS))
+        self.assertIsNotNone(match_watermark_keyword("Trải nghiệm công nghệ trí tuệ nhân tạo", DEFAULT_WATERMARK_KEYWORDS))
+        self.assertIsNotNone(match_watermark_keyword("tạch tù spích bản quyền thuộc về", DEFAULT_WATERMARK_KEYWORDS))
+        self.assertIsNotNone(match_watermark_keyword("âm thanh VB-TRIM-VN mới nhất", DEFAULT_WATERMARK_KEYWORDS))
+        self.assertIsNotNone(match_watermark_keyword("vB xin chào", DEFAULT_WATERMARK_KEYWORDS))
+
+        # Normal Vietnamese sentence must NOT trigger false positive
+        self.assertIsNone(match_watermark_keyword("Hôm nay trời nắng đẹp, tôi đi chợ mua rau và cá.", DEFAULT_WATERMARK_KEYWORDS))
+
+        # Keep interval calculation
+        keeps = compute_keep_intervals(total_duration=10.0, remove_intervals=[(0.0, 2.0), (8.5, 10.0)], padding_sec=0.1)
+        self.assertEqual(keeps, [(2.1, 8.4)])
+
+        # Real ffmpeg cut test (using imageio-ffmpeg or system ffmpeg)
+        cfg = ConfigManager(base_dir=self.root)
+        logger = LoggerService(logs_dir=self.root / "logs")
+        try:
+            merger = AudioMerger(cfg.get("maintenance", "ffmpeg_path", ""))
+            ffmpeg = merger.get_ffmpeg_path()
+            if ffmpeg:
+                import subprocess
+
+                src_mp3 = self.root / "sample_3s.mp3"
+                out_mp3 = self.root / "sample_cut.mp3"
+                subprocess.run(
+                    [ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:a", "libmp3lame", "-b:a", "128k", str(src_mp3)],
+                    capture_output=True,
+                    check=True,
+                )
+                remover = WatermarkRemover(config=cfg, logger=logger)
+                ok, msg = remover.cut_intervals_ffmpeg(src_mp3, out_mp3, keep_intervals=[(1.0, 3.0)], bitrate_kbps=128, ffmpeg=ffmpeg)
+                self.assertTrue(ok, msg)
+                self.assertTrue(out_mp3.exists())
+                self.assertGreater(out_mp3.stat().st_size, 1000)
+                self.assertLess(out_mp3.stat().st_size, src_mp3.stat().st_size)
+        finally:
+            logger.close()
+
+    def test_multi_account_best_fit_and_quota_failover(self):
+        cfg = ConfigManager(base_dir=self.root)
+        cfg.update(
+            {
+                "tts": {"max_chunk_chars": 3000, "auto_merge_chunks": False},
+                "queue": {"initial_wait_seconds": 0, "poll_interval_seconds": 0.5, "delay_between_requests": 0},
+                "auth": {"auto_switch_account": True, "adaptive_chunking_by_quota": True},
+                "watermark": {"enabled": False},
+            }
+        )
+        logger = LoggerService(logs_dir=self.root / "logs")
+        try:
+            jwt_a = _make_fake_jwt(3600, "acc_a@example.com")
+            jwt_b = _make_fake_jwt(3600, "acc_b@example.com")
+            jwt_c = _make_fake_jwt(3600, "acc_c@example.com")
+
+            mock_session = MagicMock()
+            used_tokens = []
+
+            def fake_request(method, url, json=None, headers=None, timeout=None):
+                resp = MagicMock()
+                auth_h = (headers or {}).get("Authorization", "")
+                if "synthesis" in url:
+                    used_tokens.append(auth_h)
+                    # Simulate Acc A returning a Vbee quota-exceeded error on first attempt
+                    if auth_h == f"Bearer {jwt_a}":
+                        resp.status_code = 400
+                        resp.json.return_value = {"status": 0, "error": "Không đủ ký tự (quota exceeded)"}
+                        return resp
+                    resp.status_code = 200
+                    resp.json.return_value = {"status": 1, "result": {"request_id": f"req_{len(used_tokens)}"}}
+                    return resp
+                if "/progress" in url:
+                    resp.status_code = 200
+                    resp.json.return_value = {
+                        "status": 1,
+                        "result": {"status": "SUCCESS", "progress": 100, "audio_link": "https://s3.example/ok.mp3"},
+                    }
+                    return resp
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            def fake_get(url, timeout=None):
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.content = b"ID3-MP3-OK"
+                return resp
+
+            mock_session.request.side_effect = fake_request
+            mock_session.get.side_effect = fake_get
+
+            auth = AuthTokenManager(tokens_path=self.root / "data" / "tokens.json", config=cfg, logger=logger, http_session=mock_session)
+            # Default profile -> Acc A with 100 chars remaining
+            auth.update_tokens(name="Acc A", access_token=jwt_a, quota_limit=100, quota_remaining=100, enabled=True)
+            # Acc B with 150 chars remaining
+            st_b = auth.create_profile(name="Acc B", access_token=jwt_b, quota_limit=150, quota_remaining=150, enabled=True)
+            # Acc C with 3000 chars remaining
+            st_c = auth.create_profile(name="Acc C", access_token=jwt_c, quota_limit=3000, quota_remaining=3000, enabled=True)
+
+            # Best-Fit unit assertions:
+            # 80 chars -> fits Acc A (100), Acc B (150), Acc C (3000) -> picks Acc A (tightest fit!)
+            self.assertEqual(auth.select_profile_for_chars(80)["name"], "Acc A")
+            # 120 chars -> skips Acc A (100), picks Acc B (150)
+            self.assertEqual(auth.select_profile_for_chars(120)["name"], "Acc B")
+            # 500 chars -> picks Acc C (3000)
+            self.assertEqual(auth.select_profile_for_chars(500)["name"], "Acc C")
+
+            # Run full queue job of 70 chars: Best-Fit tries Acc A first -> Acc A fails with quota error
+            # -> Queue marks Acc A exhausted & automatically fails over to Acc B!
+            db = Database(db_path=self.root / "data" / "vbee_tts.db")
+            client = VbeeClient(auth_manager=auth, config=cfg, logger=logger, http_session=mock_session)
+            q = TTSQueueService(db=db, vbee_client=client, config=cfg, logger=logger, auto_start=False)
+
+            job = q.enqueue(text="Xin chào, đây là bài kiểm tra tự động chuyển tài khoản khi hết hạn mức.", title="Failover Test")
+            q._process_job(job)
+
+            done_job = db.get_job(job["id"])
+            self.assertEqual(done_job["status"], "completed")
+            # Acc A was tried first, then failed over to Acc B
+            self.assertEqual(used_tokens, [f"Bearer {jwt_a}", f"Bearer {jwt_b}"])
+
+            # Acc A must now be marked exhausted (0 remaining), Acc B deducted by len(text), Acc C untouched (3000)
+            profiles = {p["name"]: p for p in auth.list_profiles()}
+            self.assertTrue(profiles["Acc A"]["quota_exhausted"])
+            self.assertEqual(profiles["Acc A"]["quota_remaining"], 0)
+            self.assertEqual(profiles["Acc B"]["quota_remaining"], 150 - len(job["processed_text"]))
+            self.assertEqual(profiles["Acc C"]["quota_remaining"], 3000)
+            self.assertEqual(st_b["profile_name"], "Acc B")
+            self.assertEqual(st_c["profile_name"], "Acc C")
+        finally:
+            logger.close()
 
 
 if __name__ == "__main__":

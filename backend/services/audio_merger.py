@@ -16,7 +16,18 @@ class AudioMerger:
             p = Path(self.configured_ffmpeg_path)
             if p.exists():
                 return str(p)
-        return shutil.which("ffmpeg")
+        found = shutil.which("ffmpeg")
+        if found:
+            return found
+        try:
+            import imageio_ffmpeg
+
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if exe and Path(exe).exists():
+                return exe
+        except Exception:
+            pass
+        return None
 
     def get_ffprobe_path(self) -> Optional[str]:
         ffmpeg = self.get_ffmpeg_path()

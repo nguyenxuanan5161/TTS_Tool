@@ -815,6 +815,9 @@
       const access = document.getElementById("authAccessToken").value.trim();
       const refresh = document.getElementById("authRefreshToken").value.trim();
       const payloadRaw = document.getElementById("authRefreshPayload").value.trim() || "{}";
+      const quota_limit = Number(document.getElementById("authQuotaLimit").value || 3000);
+      const quota_remaining = Number(document.getElementById("authQuotaRemaining").value || 0);
+      const enabled = document.getElementById("authProfileEnabled").checked;
       let refresh_payload;
       try {
         refresh_payload = JSON.parse(payloadRaw);
@@ -822,7 +825,7 @@
         return Toast.error("Refresh Payload không phải JSON hợp lệ.");
       }
 
-      const body = { name, refresh_payload };
+      const body = { name, refresh_payload, quota_limit, quota_remaining, enabled };
       if (access) body.access_token = access;
       if (refresh) body.refresh_token = refresh;
 
@@ -831,6 +834,16 @@
         Toast.success(res.message);
         document.getElementById("authAccessToken").value = "";
         document.getElementById("authRefreshToken").value = "";
+        refreshAuth();
+      } catch (err) {
+        Toast.error(err.message);
+      }
+    });
+
+    document.getElementById("btnResetAllQuotas").addEventListener("click", async () => {
+      try {
+        const res = await VbeeAPI.post("/api/auth/profiles/reset-quotas");
+        Toast.success(res.message);
         refreshAuth();
       } catch (err) {
         Toast.error(err.message);
@@ -873,13 +886,25 @@
 
       // Update Auth View
       document.getElementById("authProfileName").value = st.profile_name || "";
+      document.getElementById("authQuotaLimit").value = st.quota_limit ?? 3000;
+      document.getElementById("authQuotaRemaining").value = st.quota_remaining ?? 3000;
+      document.getElementById("authProfileEnabled").checked = st.enabled !== false;
       document.getElementById("authRefreshPayload").value = JSON.stringify(st.refresh_payload || {}, null, 2);
+
+      const qSum = profRes.quota_summary || {};
+      const qSumEl = document.getElementById("authQuotaSummary");
+      if (qSumEl) {
+        qSumEl.innerHTML = `
+          <div><strong>Tổng hạn mức đa tài khoản:</strong> <strong>${Number(qSum.total_remaining || 0).toLocaleString()}</strong> / ${Number(qSum.total_limit || 0).toLocaleString()} ký tự</div>
+          <div class="muted small">Tài khoản sẵn sàng: <strong>${qSum.eligible_profiles || 0}/${qSum.total_profiles || 0}</strong> • Lớn nhất còn: <strong>${Number(qSum.max_single_remaining || 0).toLocaleString()}</strong> ký tự</div>
+        `;
+      }
 
       const acc = st.access_info || {};
       const ref = st.refresh_info || {};
       const claims = acc.claims || {};
       document.getElementById("authStatusCard").innerHTML = `
-        <div><strong>Trạng thái:</strong> ${VbeeAPI.escapeHtml(st.connection_label)}</div>
+        <div><strong>Trạng thái:</strong> ${VbeeAPI.escapeHtml(st.connection_label)} • <strong>Hạn mức:</strong> ${Number(st.quota_remaining ?? 0).toLocaleString()} / ${Number(st.quota_limit ?? 3000).toLocaleString()} ký tự</div>
         <div><strong>Tài khoản JWT:</strong> ${VbeeAPI.escapeHtml(claims.email || claims.username || "Chưa có thông tin")}</div>
         <div><strong>Access Token:</strong> <code>${VbeeAPI.escapeHtml(st.access_token_masked || "(chưa nhập)")}</code> — Hạn còn: <strong>${VbeeAPI.escapeHtml(VbeeAPI.formatCountdown(acc.remaining_seconds))}</strong></div>
         <div><strong>Refresh Token:</strong> <code>${VbeeAPI.escapeHtml(st.refresh_token_masked || "(chưa nhập)")}</code> — ${ref.is_jwt ? `Hạn còn: <strong>${VbeeAPI.escapeHtml(VbeeAPI.formatCountdown(ref.remaining_seconds))}</strong>` : (st.has_refresh_token ? "Đã lưu (opaque)" : "Chưa có")}</div>
@@ -892,16 +917,27 @@
           (p) => `
           <div class="profile-row ${p.is_active ? "active" : ""}">
             <div>
-              <strong>${VbeeAPI.escapeHtml(p.name)}</strong> ${p.is_active ? `<span class="badge badge-completed">Đang dùng</span>` : ""}
+              <strong>${VbeeAPI.escapeHtml(p.name)}</strong>
+              ${p.is_active ? `<span class="badge badge-completed">Đang chọn</span>` : ""}
+              ${p.quota_exhausted ? `<span class="badge badge-failed">Hết hạn mức</span>` : (p.enabled === false ? `<span class="badge badge-paused">Tạm tắt</span>` : `<span class="badge badge-pending">Còn ${Number(p.quota_remaining || 0).toLocaleString()}/${Number(p.quota_limit || 3000).toLocaleString()}</span>`)}
               <div class="muted small">${VbeeAPI.escapeHtml(p.access_info?.claims?.email || p.access_token_masked || "Chưa có token")}</div>
             </div>
             <div class="row-actions">
+              <button class="btn btn-secondary btn-xs" data-presetq="${p.id}" title="Nạp lại hạn mức tài khoản này">↻</button>
               ${!p.is_active ? `<button class="btn btn-secondary btn-xs" data-pact="${p.id}">Chọn</button>` : ""}
               ${(profRes.data || []).length > 1 ? `<button class="btn btn-danger-outline btn-xs" data-pdel="${p.id}" data-pname="${VbeeAPI.escapeHtml(p.name)}">Xóa</button>` : ""}
             </div>
           </div>`
         )
         .join("");
+
+      listEl.querySelectorAll("[data-presetq]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          const r = await VbeeAPI.put(`/api/auth/profiles/${b.dataset.presetq}/quota`, { reset_exhausted: true });
+          Toast.success(r.message);
+          refreshAuth();
+        })
+      );
 
       listEl.querySelectorAll("[data-pact]").forEach((b) =>
         b.addEventListener("click", async () => {
@@ -1081,11 +1117,19 @@
       document.getElementById("setNamingPattern").value = c.output.naming_pattern || "{date}_{index}_{slug}";
       document.getElementById("setPrefix").value = c.output.prefix || "vbee";
       document.getElementById("setConflictPolicy").value = c.output.conflict_policy || "increment";
-      document.getElementById("setMaxChunkChars").value = c.tts.max_chunk_chars || 1500;
+      document.getElementById("setMaxChunkChars").value = c.tts.max_chunk_chars || 3000;
       document.getElementById("setFfmpegPath").value = c.maintenance.ffmpeg_path || "";
       document.getElementById("setAutoMerge").checked = Boolean(c.tts.auto_merge_chunks);
       document.getElementById("setNormalizeText").checked = Boolean(c.tts.normalize_text);
       document.getElementById("setApplyDict").checked = Boolean(c.tts.apply_dictionary);
+      document.getElementById("setAutoSwitchAccount").checked = c.auth?.auto_switch_account !== false;
+      document.getElementById("setAdaptiveQuotaChunk").checked = c.auth?.adaptive_chunking_by_quota !== false;
+
+      const wm = c.watermark || {};
+      document.getElementById("setWatermarkEnabled").checked = wm.enabled !== false;
+      document.getElementById("setWatermarkEngine").value = wm.engine || "auto";
+      document.getElementById("setWatermarkScanMode").value = wm.scan_mode || "full";
+      document.getElementById("setWatermarkKeywords").value = (wm.keywords || []).join("\n");
 
       document.getElementById("setInitialWait").value = c.queue.initial_wait_seconds;
       document.getElementById("setPollInterval").value = c.queue.poll_interval_seconds;
@@ -1097,7 +1141,7 @@
       document.getElementById("setHistoryDays").value = c.maintenance.history_retention_days;
 
       // Sync defaults to Single View
-      document.getElementById("singleMaxChunk").value = c.tts.max_chunk_chars || 1500;
+      document.getElementById("singleMaxChunk").value = c.tts.max_chunk_chars || 3000;
       document.getElementById("singleAutoMerge").checked = Boolean(c.tts.auto_merge_chunks);
     } catch {
       // ignore
@@ -1113,10 +1157,24 @@
         conflict_policy: document.getElementById("setConflictPolicy").value,
       },
       tts: {
-        max_chunk_chars: Number(document.getElementById("setMaxChunkChars").value || 1500),
+        max_chunk_chars: Number(document.getElementById("setMaxChunkChars").value || 3000),
         auto_merge_chunks: document.getElementById("setAutoMerge").checked,
         normalize_text: document.getElementById("setNormalizeText").checked,
         apply_dictionary: document.getElementById("setApplyDict").checked,
+      },
+      auth: {
+        auto_switch_account: document.getElementById("setAutoSwitchAccount").checked,
+        adaptive_chunking_by_quota: document.getElementById("setAdaptiveQuotaChunk").checked,
+      },
+      watermark: {
+        enabled: document.getElementById("setWatermarkEnabled").checked,
+        engine: document.getElementById("setWatermarkEngine").value || "auto",
+        scan_mode: document.getElementById("setWatermarkScanMode").value || "full",
+        keywords: document
+          .getElementById("setWatermarkKeywords")
+          .value.split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean),
       },
       queue: {
         initial_wait_seconds: Number(document.getElementById("setInitialWait").value || 10),

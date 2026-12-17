@@ -15,7 +15,12 @@ def auth_status():
 
 @bp.get("/profiles")
 def list_profiles():
-    return jsonify({"ok": True, "data": _auth().list_profiles()})
+    return jsonify({"ok": True, "data": _auth().list_profiles(), "quota_summary": _auth().get_quota_summary()})
+
+
+@bp.get("/quota-summary")
+def quota_summary():
+    return jsonify({"ok": True, "data": _auth().get_quota_summary()})
 
 
 @bp.post("/profiles")
@@ -26,8 +31,30 @@ def create_profile():
         access_token=body.get("access_token", ""),
         refresh_token=body.get("refresh_token", ""),
         refresh_payload=body.get("refresh_payload"),
+        quota_limit=body.get("quota_limit"),
+        quota_remaining=body.get("quota_remaining"),
+        enabled=bool(body.get("enabled", True)),
     )
     return jsonify({"ok": True, "message": "Đã tạo profile mới", "data": data}), 201
+
+
+@bp.put("/profiles/<profile_id>/quota")
+def update_profile_quota(profile_id: str):
+    body = request.get_json(silent=True) or {}
+    data = _auth().update_quota(
+        profile_id=profile_id,
+        quota_limit=body.get("quota_limit"),
+        quota_remaining=body.get("quota_remaining"),
+        enabled=body.get("enabled"),
+        reset_exhausted=bool(body.get("reset_exhausted", False)),
+    )
+    return jsonify({"ok": True, "message": "Đã cập nhật hạn mức tài khoản", "data": data})
+
+
+@bp.post("/profiles/reset-quotas")
+def reset_all_quotas():
+    count = _auth().reset_all_quotas()
+    return jsonify({"ok": True, "message": f"Đã nạp lại hạn mức cho {count} tài khoản", "quota_summary": _auth().get_quota_summary()})
 
 
 @bp.post("/profiles/<profile_id>/activate")
@@ -53,6 +80,9 @@ def update_token():
         refresh_payload=body.get("refresh_payload"),
         name=body.get("name"),
         profile_id=body.get("profile_id"),
+        quota_limit=body.get("quota_limit"),
+        quota_remaining=body.get("quota_remaining"),
+        enabled=body.get("enabled"),
     )
     return jsonify({"ok": True, "message": "Đã lưu thông tin token an toàn", "data": data})
 

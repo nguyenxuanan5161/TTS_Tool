@@ -8,10 +8,12 @@ from typing import Any, Dict, List, Optional, Set
 
 from backend.config_manager import ConfigManager
 from backend.services.audio_merger import AudioMerger
+from backend.services.auth_token import AuthError
 from backend.services.db import Database
 from backend.services.logger_service import LoggerService
-from backend.services.text_processor import preprocess_and_chunk
-from backend.services.vbee_client import JobCancelledError, VbeeClient
+from backend.services.text_processor import preprocess_and_chunk, smart_take_chunk
+from backend.services.vbee_client import JobCancelledError, QuotaExceededError, VbeeClient
+from backend.services.watermark_remover import WatermarkRemover
 from backend.utils.security import slugify_vietnamese
 
 
@@ -140,7 +142,7 @@ class TTSQueueService:
         a_type = (audio_type or tts_cfg.get("default_audio_type") or "mp3").strip().lower()
         b_rate = int(bitrate if bitrate is not None else tts_cfg.get("default_bitrate", 128))
         merge_flag = bool(auto_merge if auto_merge is not None else tts_cfg.get("auto_merge_chunks", True))
-        chunk_limit = int(max_chunk_chars if max_chunk_chars is not None else tts_cfg.get("max_chunk_chars", 1500))
+        chunk_limit = int(max_chunk_chars if max_chunk_chars is not None else tts_cfg.get("max_chunk_chars", 3000))
 
         dict_entries = self.db.list_dictionary() if tts_cfg.get("apply_dictionary", True) else []
         prep = preprocess_and_chunk(
@@ -360,68 +362,178 @@ class TTSQueueService:
         temp_job_dir.mkdir(parents=True, exist_ok=True)
 
         try:
-            max_chars = int(self.config.get("tts", "max_chunk_chars", 1500))
-            prep = preprocess_and_chunk(job["processed_text"], max_chars=max_chars, do_normalize=False)
-            chunks = prep["chunks"]
-            total_chunks = max(1, len(chunks))
+            max_chars = int(self.config.get("tts", "max_chunk_chars", 3000))
+            auto_switch = bool(self.config.get("auth", "auto_switch_account", True))
+            adaptive_quota = bool(self.config.get("auth", "adaptive_chunking_by_quota", True))
+            watermark_enabled = bool(self.config.get("watermark", "enabled", True))
+            delay_between = float(self.config.get("queue", "delay_between_requests", 2.0))
+
+            full_text = (job["processed_text"] or "").strip()
+            total_chars = max(1, len(full_text))
+            est_chunks = max(1, preprocess_and_chunk(full_text, max_chars=max_chars, do_normalize=False)["chunk_count"])
 
             self.db.update_job(
                 job_id,
-                chunk_count=total_chunks,
+                chunk_count=est_chunks,
                 completed_chunks=0,
                 status="sending",
                 progress=1,
-                status_detail=f"Bắt đầu xử lý {total_chunks} đoạn...",
+                status_detail=f"Bắt đầu xử lý (~{est_chunks} đoạn, {total_chars} ký tự)...",
                 error_message="",
             )
-            self.logger.log_queue_event("job_started", f"Bắt đầu xử lý '{job['title']}' ({total_chunks} đoạn)", job_id=job_id, stats=self.get_monitor_state())
+            self.logger.log_queue_event(
+                "job_started",
+                f"Bắt đầu xử lý '{job['title']}' (~{est_chunks} đoạn, {total_chars} ký tự)",
+                job_id=job_id,
+                stats=self.get_monitor_state(),
+            )
 
             chunk_files: List[Path] = []
-            delay_between = float(self.config.get("queue", "delay_between_requests", 2.0))
+            watermark_remover = WatermarkRemover(config=self.config, logger=self.logger)
+            total_wm_removed = 0
 
-            for idx, chunk_text in enumerate(chunks, start=1):
+            remaining_text = full_text
+            processed_chars = 0
+            chunk_idx = 0
+
+            while remaining_text:
                 if is_cancelled():
                     raise JobCancelledError("Tác vụ đã bị hủy")
 
-                chunk_path = temp_job_dir / f"chunk_{idx:03d}.{job['audio_type']}"
+                chunk_idx += 1
+                failed_profiles: Set[str] = set()
+                chunk_done = False
 
-                def _on_status(st: str, pct: int, detail: str, _idx: int = idx):
-                    overall = int((((_idx - 1) + (pct / 100.0)) / total_chunks) * 95)
-                    self.db.update_job(
-                        job_id,
-                        status=st,
-                        progress=max(1, min(95, overall)),
-                        status_detail=f"[Đoạn {_idx}/{total_chunks}] {detail}",
-                    )
+                while not chunk_done:
+                    if is_cancelled():
+                        raise JobCancelledError("Tác vụ đã bị hủy")
 
-                def _on_poll(attempt: int, pct: int, st: str, _idx: int = idx):
-                    with self._lock:
-                        self._active_poll_count = attempt
-                        self._session_counters["polls"] += 1
-                    self.logger.log_queue_event(
-                        "poll",
-                        f"Đoạn {_idx}/{total_chunks} - Poll #{attempt}: {pct}% ({st})",
-                        job_id=job_id,
-                        stats=self.get_monitor_state(),
-                    )
+                    # Slice next clean chunk <= max_chars without cutting mid-sentence/mid-word
+                    chunk_text, next_remaining = smart_take_chunk(remaining_text, max_chars)
+                    chosen_profile: Optional[Dict[str, Any]] = None
 
-                self.client.synthesize_chunk(
-                    text=chunk_text,
-                    output_path=chunk_path,
-                    voice_code=job["voice_code"],
-                    speed=job["speed"],
-                    audio_type=job["audio_type"],
-                    bitrate=job["bitrate"],
-                    job_id=job_id,
-                    on_status=_on_status,
-                    on_poll=_on_poll,
-                    is_cancelled=is_cancelled,
-                )
-                chunk_files.append(chunk_path)
-                self.db.update_job(job_id, completed_chunks=idx)
+                    if auto_switch:
+                        chosen_profile = self.client.auth.select_profile_for_chars(
+                            len(chunk_text), exclude_ids=failed_profiles
+                        )
+                        if chosen_profile is None and adaptive_quota:
+                            best_prof = self.client.auth.get_best_available_profile(exclude_ids=failed_profiles)
+                            if best_prof and int(best_prof["quota_remaining"]) >= 50:
+                                fit_limit = min(max_chars, int(best_prof["quota_remaining"]))
+                                chunk_text, next_remaining = smart_take_chunk(remaining_text, fit_limit)
+                                chosen_profile = best_prof
+                                self.logger.info(
+                                    "Queue",
+                                    f"Cắt thích ứng {len(chunk_text)} ký tự (không cắt giữa câu) để khớp hạn mức còn {best_prof['quota_remaining']} của '{best_prof['name']}'",
+                                    job_id=job_id,
+                                )
 
-                if idx < total_chunks and delay_between > 0:
+                        if chosen_profile is None:
+                            raise RuntimeError(
+                                "Tất cả tài khoản Vbee đã hết hạn mức ký tự hoặc không còn token hợp lệ. "
+                                "Vui lòng thêm tài khoản mới hoặc nạp lại hạn mức trong mục 'Quản lý Token'."
+                            )
+
+                    prof_id = chosen_profile["id"] if chosen_profile else None
+                    prof_label = f" [{chosen_profile['name']}]" if chosen_profile else ""
+                    chunk_path = temp_job_dir / f"chunk_{chunk_idx:03d}.{job['audio_type']}"
+                    cur_chunk_len = len(chunk_text)
+
+                    def _on_status(st: str, pct: int, detail: str, _idx: int = chunk_idx, _pl: str = prof_label, _clen: int = cur_chunk_len):
+                        done_ratio = (processed_chars + (_clen * (pct / 100.0))) / total_chars
+                        overall = int(done_ratio * 92)
+                        self.db.update_job(
+                            job_id,
+                            status=st,
+                            progress=max(1, min(92, overall)),
+                            status_detail=f"[Đoạn {_idx}{_pl}] {detail}",
+                        )
+
+                    def _on_poll(attempt: int, pct: int, st: str, _idx: int = chunk_idx):
+                        with self._lock:
+                            self._active_poll_count = attempt
+                            self._session_counters["polls"] += 1
+                        self.logger.log_queue_event(
+                            "poll",
+                            f"Đoạn {_idx} - Poll #{attempt}: {pct}% ({st})",
+                            job_id=job_id,
+                            stats=self.get_monitor_state(),
+                        )
+
+                    try:
+                        if chosen_profile:
+                            self.logger.info(
+                                "Queue",
+                                f"Đoạn {chunk_idx} ({len(chunk_text)} ký tự) -> tài khoản '{chosen_profile['name']}' (còn {chosen_profile['quota_remaining']} ký tự)",
+                                job_id=job_id,
+                            )
+
+                        self.client.synthesize_chunk(
+                            text=chunk_text,
+                            output_path=chunk_path,
+                            voice_code=job["voice_code"],
+                            speed=job["speed"],
+                            audio_type=job["audio_type"],
+                            bitrate=job["bitrate"],
+                            job_id=job_id,
+                            profile_id=prof_id,
+                            on_status=_on_status,
+                            on_poll=_on_poll,
+                            is_cancelled=is_cancelled,
+                        )
+                        if prof_id:
+                            self.client.auth.deduct_quota(prof_id, len(chunk_text))
+
+                        # Silent background watermark detection & removal per chunk before merging
+                        if watermark_enabled:
+                            self.db.update_job(
+                                job_id,
+                                status_detail=f"[Đoạn {chunk_idx}] Đang dò & xoá watermark ngầm...",
+                            )
+                            wm_res = watermark_remover.clean_audio_file(
+                                chunk_path,
+                                bitrate_kbps=int(job.get("bitrate", 128)),
+                                job_id=job_id,
+                            )
+                            if wm_res.get("cleaned"):
+                                total_wm_removed += len(wm_res.get("hits") or [])
+
+                        chunk_files.append(chunk_path)
+                        processed_chars += len(chunk_text)
+                        remaining_text = next_remaining
+                        chunk_done = True
+                        self.db.update_job(
+                            job_id,
+                            chunk_count=max(est_chunks, chunk_idx),
+                            completed_chunks=chunk_idx,
+                        )
+
+                    except QuotaExceededError as q_exc:
+                        if auto_switch and prof_id:
+                            self.client.auth.mark_quota_exhausted(prof_id, str(q_exc))
+                            failed_profiles.add(prof_id)
+                            self.logger.warning(
+                                "Queue",
+                                f"Tài khoản '{chosen_profile['name']}' báo hết hạn mức -> tự động chuyển tài khoản khác cho đoạn {chunk_idx}",
+                                job_id=job_id,
+                            )
+                            continue
+                        raise
+                    except AuthError as a_exc:
+                        if auto_switch and prof_id:
+                            failed_profiles.add(prof_id)
+                            self.logger.warning(
+                                "Queue",
+                                f"Tài khoản '{chosen_profile['name']}' lỗi xác thực ({a_exc}) -> thử tài khoản khác cho đoạn {chunk_idx}",
+                                job_id=job_id,
+                            )
+                            continue
+                        raise
+
+                if remaining_text and delay_between > 0:
                     time.sleep(delay_between)
+
+            total_chunks = len(chunk_files)
 
             # Finalize output files (single, merged, or kept as separate parts)
             merger = AudioMerger(self.config.get("maintenance", "ffmpeg_path", ""))
@@ -434,6 +546,7 @@ class TTSQueueService:
                 shutil.move(str(chunk_files[0]), str(primary_file))
                 final_files = [primary_file.name]
             elif job.get("auto_merge", True):
+                self.db.update_job(job_id, progress=96, status_detail=f"Đang ghép {len(chunk_files)} đoạn âm thanh...")
                 primary_file = self._build_output_path(job["title"], job["audio_type"])
                 ok, msg = merger.merge_audio_files(chunk_files, primary_file)
                 if ok:
@@ -466,14 +579,16 @@ class TTSQueueService:
             with self._lock:
                 self._session_counters["completed"] += 1
 
-            detail_text = f"Hoàn tất -> {primary_file.name}"
+            wm_suffix = f" (đã xoá {total_wm_removed} watermark)" if total_wm_removed > 0 else ""
+            detail_text = f"Hoàn tất -> {primary_file.name}{wm_suffix}"
             if merge_note and len(final_files) > 1:
-                detail_text = f"Hoàn tất ({len(final_files)} đoạn lẻ — {merge_note})"
+                detail_text = f"Hoàn tất ({len(final_files)} đoạn lẻ — {merge_note}){wm_suffix}"
 
             self.db.update_job(
                 job_id,
                 status="completed",
                 progress=100,
+                chunk_count=total_chunks,
                 completed_chunks=total_chunks,
                 status_detail=detail_text,
                 output_files=final_files,

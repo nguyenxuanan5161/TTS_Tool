@@ -15,10 +15,49 @@
       "majorBreak": 0.3,
       "paragraphBreak": 0.6
     },
-    "max_chunk_chars": 1500,
+    "max_chunk_chars": 3000,
     "auto_merge_chunks": true,
     "normalize_text": true,
     "apply_dictionary": true
+  },
+  "watermark": {
+    "enabled": true,
+    "engine": "auto",
+    "scan_mode": "full",
+    "padding_ms": 80,
+    "silence_db": -32,
+    "min_silence_sec": 0.25,
+    "keywords": [
+      "vb chấm vn",
+      "vbee",
+      "v bee",
+      "công nghệ ai",
+      "trí tuệ nhân tạo",
+      "tổng hợp từ",
+      "truyện được tải",
+      "full.vn",
+      "ngọc huyền",
+      "phú hòa",
+      "mạnh dũng",
+      "tạch tù spích",
+      "tách tù spích",
+      "tex tu bít",
+      "giọng đọc nhân tạo",
+      "trải nghiệm công nghệ",
+      "bản quyền thuộc về",
+      "vb",
+      "vn",
+      "Giọng đọc được tạo bởi",
+      "VB-TRIM-VN",
+      "vB-VN",
+      "vB-Trim",
+      "được tạo bởi vB",
+      "Vbee",
+      "bản quyền",
+      "liên hệ studio",
+      "vB",
+      "Vb"
+    ]
   },
   "queue": {
     "initial_wait_seconds": 10.0,
@@ -34,7 +73,10 @@
   "auth": {
     "auto_refresh_margin_seconds": 600,
     "max_401_retries": 1,
-    "default_refresh_payload": {}
+    "default_refresh_payload": {},
+    "auto_switch_account": true,
+    "adaptive_chunking_by_quota": true,
+    "default_account_quota": 3000
   },
   "output": {
     "directory": "output",

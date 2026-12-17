@@ -2,12 +2,13 @@ import csv
 import io
 import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\ufeff]")
 _MULTI_SPACE_RE = re.compile(r"[ \t]+")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
+_SENTENCE_BOUNDARY_RE = re.compile(r"([.!?…]+[\"'”’)\]]*)\s+")
+_CLAUSE_BOUNDARY_RE = re.compile(r"([,;:—–]+[\"'”’)\]]*)\s+")
 
 
 def normalize_text(text: str) -> str:
@@ -51,13 +52,37 @@ def apply_pronunciation_dict(text: str, entries: List[Dict[str, Any]]) -> str:
     return result
 
 
+def _split_preserving_delimiter(text: str, pattern: re.Pattern) -> List[str]:
+    """Split text on regex capturing trailing punctuation/quotes and re-attach to preceding segment."""
+    parts = pattern.split(text)
+    if len(parts) == 1:
+        s = parts[0].strip()
+        return [s] if s else []
+    result: List[str] = []
+    i = 0
+    while i < len(parts):
+        seg = parts[i]
+        if i + 1 < len(parts):
+            seg = f"{seg}{parts[i + 1]}"
+        seg = seg.strip()
+        if seg:
+            result.append(seg)
+        i += 2
+    return result
+
+
+def split_sentences(paragraph: str) -> List[str]:
+    """Split a paragraph into sentences without losing punctuation or closing quotes."""
+    return _split_preserving_delimiter(paragraph, _SENTENCE_BOUNDARY_RE)
+
+
 def _split_long_piece(piece: str, max_chars: int) -> List[str]:
-    """Split a single overly long sentence without cutting mid-word."""
+    """Split a single overly long sentence without cutting mid-word or losing any text."""
     if len(piece) <= max_chars:
         return [piece]
 
-    # Try splitting by comma / semicolon / colon first
-    subparts = re.split(r"(?<=[,;:])\s+", piece)
+    # Try splitting by clause punctuation (, ; : —) first
+    subparts = _split_preserving_delimiter(piece, _CLAUSE_BOUNDARY_RE)
     chunks: List[str] = []
     buf = ""
     for part in subparts:
@@ -103,10 +128,12 @@ def _split_long_piece(piece: str, max_chars: int) -> List[str]:
     return chunks
 
 
-def smart_chunk_text(text: str, max_chars: int = 1500) -> List[str]:
+def smart_chunk_text(text: str, max_chars: int = 3000) -> List[str]:
     """
     Split text into chunks <= max_chars respecting paragraph and sentence boundaries.
-    Never cuts mid-word unless a single word exceeds max_chars.
+    Packs chunks greedily near max_chars to minimize API calls.
+    Never cuts mid-sentence (unless a single sentence > max_chars) and never cuts mid-word.
+    Lossless: no words or characters are dropped.
     """
     cleaned = (text or "").strip()
     if not cleaned:
@@ -129,13 +156,18 @@ def smart_chunk_text(text: str, max_chars: int = 1500) -> List[str]:
                     chunks.append(current)
                 current = para
         else:
-            # Split paragraph into sentences
-            sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(para) if s.strip()]
+            # Split long paragraph into complete sentences
+            sentences = split_sentences(para)
+            first_sent_of_para = True
             for sent in sentences:
                 pieces = _split_long_piece(sent, max_chars) if len(sent) > max_chars else [sent]
                 for piece in pieces:
-                    sep = " " if current and not current.endswith("\n") else ""
-                    candidate = f"{current}{sep}{piece}".strip() if current else piece
+                    if current:
+                        sep = "\n" if first_sent_of_para else " "
+                        candidate = f"{current}{sep}{piece}"
+                    else:
+                        candidate = piece
+                    first_sent_of_para = False
                     if len(candidate) <= max_chars:
                         current = candidate
                     else:
@@ -147,9 +179,62 @@ def smart_chunk_text(text: str, max_chars: int = 1500) -> List[str]:
     return chunks
 
 
+def smart_take_chunk(text: str, max_chars: int) -> Tuple[str, str]:
+    """
+    Take the longest clean prefix of `text` with length <= max_chars,
+    respecting paragraph/sentence/clause/word boundaries.
+    Returns (taken_chunk, remaining_text).
+    Used for quota-adaptive slicing when an account has limited remaining characters.
+    """
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return "", ""
+    max_chars = max(50, int(max_chars))
+    if len(cleaned) <= max_chars:
+        return cleaned, ""
+
+    # Split into atomic units (paragraphs -> sentences -> clause/word pieces if > max_chars)
+    # preserving paragraph breaks between units
+    paragraphs = [p.strip() for p in cleaned.split("\n") if p.strip()]
+    units: List[Tuple[str, str]] = []  # (separator_before, unit_text)
+    for p_idx, para in enumerate(paragraphs):
+        sentences = split_sentences(para)
+        for s_idx, sent in enumerate(sentences):
+            pieces = _split_long_piece(sent, max_chars) if len(sent) > max_chars else [sent]
+            for pc_idx, pc in enumerate(pieces):
+                sep = "\n" if (s_idx == 0 and pc_idx == 0 and p_idx > 0) else " "
+                units.append((sep, pc))
+
+    taken = ""
+    cut_idx = 0
+    for idx, (sep, unit) in enumerate(units):
+        cand = f"{taken}{sep}{unit}" if taken else unit
+        if len(cand) <= max_chars:
+            taken = cand
+            cut_idx = idx + 1
+        else:
+            break
+
+    if not taken and units:
+        # Safety fallback if first unit somehow exceeded max_chars
+        taken = units[0][1][:max_chars]
+        cut_idx = 1
+
+    # Reconstruct remainder preserving separators
+    rem_parts: List[str] = []
+    for idx in range(cut_idx, len(units)):
+        sep, unit = units[idx]
+        if not rem_parts:
+            rem_parts.append(unit)
+        else:
+            rem_parts.append(f"{sep}{unit}")
+    remainder = "".join(rem_parts).strip()
+    return taken.strip(), remainder
+
+
 def preprocess_and_chunk(
     text: str,
-    max_chars: int = 1500,
+    max_chars: int = 3000,
     do_normalize: bool = True,
     dictionary_entries: List[Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:

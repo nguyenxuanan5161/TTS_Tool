@@ -66,7 +66,26 @@ class AuthTokenManager:
         self._store: Dict[str, Any] = {}
         self._load()
 
+    def _default_quota(self) -> int:
+        return int(self.config.get("auth", "default_account_quota", 3000) or 3000)
+
+    def _ensure_profile_quota_fields(self, p: Dict[str, Any]) -> None:
+        default_q = self._default_quota()
+        if "enabled" not in p:
+            p["enabled"] = True
+        if "quota_limit" not in p or p["quota_limit"] is None:
+            p["quota_limit"] = default_q
+        if "quota_remaining" not in p or p["quota_remaining"] is None:
+            p["quota_remaining"] = int(p["quota_limit"])
+        if "quota_used" not in p or p["quota_used"] is None:
+            p["quota_used"] = 0
+        if "quota_exhausted" not in p:
+            p["quota_exhausted"] = int(p["quota_remaining"]) <= 0
+        if "quota_updated_at" not in p:
+            p["quota_updated_at"] = ""
+
     def _default_store(self) -> Dict[str, Any]:
+        default_q = self._default_quota()
         return {
             "active_profile_id": "default",
             "profiles": [
@@ -76,6 +95,12 @@ class AuthTokenManager:
                     "access_token": "",
                     "refresh_token": "",
                     "refresh_payload": self.config.get("auth", "default_refresh_payload", {}),
+                    "enabled": True,
+                    "quota_limit": default_q,
+                    "quota_remaining": default_q,
+                    "quota_used": 0,
+                    "quota_exhausted": False,
+                    "quota_updated_at": "",
                     "updated_at": "",
                     "last_refresh_at": "",
                     "last_test_at": "",
@@ -91,6 +116,8 @@ class AuthTokenManager:
                     with open(self.tokens_path, "r", encoding="utf-8") as f:
                         data = json.load(f)
                     if isinstance(data, dict) and isinstance(data.get("profiles"), list) and data["profiles"]:
+                        for prof in data["profiles"]:
+                            self._ensure_profile_quota_fields(prof)
                         self._store = data
                         self.logger.log_auth_event(
                             "token_loaded",
@@ -124,6 +151,7 @@ class AuthTokenManager:
             active_id = self._store.get("active_profile_id")
             result = []
             for p in self._store["profiles"]:
+                self._ensure_profile_quota_fields(p)
                 acc_info = get_jwt_expiry_info(p.get("access_token"))
                 ref_info = get_jwt_expiry_info(p.get("refresh_token"))
                 result.append(
@@ -131,6 +159,12 @@ class AuthTokenManager:
                         "id": p["id"],
                         "name": p["name"],
                         "is_active": p["id"] == active_id,
+                        "enabled": bool(p.get("enabled", True)),
+                        "quota_limit": int(p.get("quota_limit", self._default_quota())),
+                        "quota_remaining": int(p.get("quota_remaining", 0)),
+                        "quota_used": int(p.get("quota_used", 0)),
+                        "quota_exhausted": bool(p.get("quota_exhausted", False)),
+                        "quota_updated_at": p.get("quota_updated_at", ""),
                         "access_token_masked": mask_token(p.get("access_token")),
                         "refresh_token_masked": mask_token(p.get("refresh_token")),
                         "has_access_token": bool(p.get("access_token")),
@@ -152,16 +186,27 @@ class AuthTokenManager:
         access_token: str = "",
         refresh_token: str = "",
         refresh_payload: Optional[Dict[str, Any]] = None,
+        quota_limit: Optional[int] = None,
+        quota_remaining: Optional[int] = None,
+        enabled: bool = True,
     ) -> Dict[str, Any]:
         clean_name = (name or "").strip()
         if not clean_name:
             raise ValueError("Tên profile không được để trống")
+        q_limit = max(0, int(quota_limit if quota_limit is not None else self._default_quota()))
+        q_rem = max(0, int(quota_remaining if quota_remaining is not None else q_limit))
         profile = {
             "id": f"prof_{uuid.uuid4().hex[:8]}",
             "name": clean_name,
             "access_token": normalize_raw_token(access_token),
             "refresh_token": normalize_raw_token(refresh_token),
             "refresh_payload": refresh_payload if isinstance(refresh_payload, dict) else {},
+            "enabled": bool(enabled),
+            "quota_limit": q_limit,
+            "quota_remaining": q_rem,
+            "quota_used": 0,
+            "quota_exhausted": q_rem <= 0,
+            "quota_updated_at": _now_str(),
             "updated_at": _now_str(),
             "last_refresh_at": "",
             "last_test_at": "",
@@ -170,7 +215,7 @@ class AuthTokenManager:
         with self._state_lock:
             self._store["profiles"].append(profile)
             self._save()
-        self.logger.log_auth_event("profile_created", "INFO", f"Đã tạo profile mới: {clean_name}", profile_id=profile["id"])
+        self.logger.log_auth_event("profile_created", "INFO", f"Đã tạo profile mới: {clean_name} (hạn mức {q_rem}/{q_limit})", profile_id=profile["id"])
         return self.get_status(profile["id"])
 
     def delete_profile(self, profile_id: str) -> bool:
@@ -209,9 +254,13 @@ class AuthTokenManager:
         refresh_payload: Optional[Dict[str, Any]] = None,
         name: Optional[str] = None,
         profile_id: Optional[str] = None,
+        quota_limit: Optional[int] = None,
+        quota_remaining: Optional[int] = None,
+        enabled: Optional[bool] = None,
     ) -> Dict[str, Any]:
         with self._state_lock:
             p = self._find_profile_unlocked(profile_id)
+            self._ensure_profile_quota_fields(p)
             if name is not None and name.strip():
                 p["name"] = name.strip()
             if access_token is not None:
@@ -222,6 +271,15 @@ class AuthTokenManager:
                 if not isinstance(refresh_payload, dict):
                     raise ValueError("refresh_payload phải là JSON object")
                 p["refresh_payload"] = refresh_payload
+            if quota_limit is not None:
+                p["quota_limit"] = max(0, int(quota_limit))
+                p["quota_updated_at"] = _now_str()
+            if quota_remaining is not None:
+                p["quota_remaining"] = max(0, int(quota_remaining))
+                p["quota_exhausted"] = p["quota_remaining"] <= 0
+                p["quota_updated_at"] = _now_str()
+            if enabled is not None:
+                p["enabled"] = bool(enabled)
             p["updated_at"] = _now_str()
             p["last_test_ok"] = None
             self._save()
@@ -236,6 +294,180 @@ class AuthTokenManager:
             details={"access_exp": acc_info.get("exp"), "remaining_seconds": acc_info.get("remaining_seconds")},
         )
         return self.get_status(pid)
+
+    def update_quota(
+        self,
+        profile_id: str,
+        quota_limit: Optional[int] = None,
+        quota_remaining: Optional[int] = None,
+        enabled: Optional[bool] = None,
+        reset_exhausted: bool = False,
+    ) -> Dict[str, Any]:
+        with self._state_lock:
+            p = next((prof for prof in self._store["profiles"] if prof["id"] == profile_id), None)
+            if not p:
+                raise ValueError("Không tìm thấy profile")
+            self._ensure_profile_quota_fields(p)
+            if quota_limit is not None:
+                p["quota_limit"] = max(0, int(quota_limit))
+            if quota_remaining is not None:
+                p["quota_remaining"] = max(0, int(quota_remaining))
+                p["quota_exhausted"] = p["quota_remaining"] <= 0
+            if enabled is not None:
+                p["enabled"] = bool(enabled)
+            if reset_exhausted:
+                p["quota_exhausted"] = False
+                if p["quota_remaining"] <= 0:
+                    p["quota_remaining"] = int(p["quota_limit"])
+            p["quota_updated_at"] = _now_str()
+            self._save()
+        self.logger.log_auth_event(
+            "quota_updated",
+            "INFO",
+            f"Cập nhật hạn mức '{p['name']}': còn {p['quota_remaining']}/{p['quota_limit']} ký tự (bật={p['enabled']})",
+            profile_id=profile_id,
+        )
+        return self.get_status(profile_id)
+
+    def deduct_quota(self, profile_id: str, chars_used: int) -> None:
+        if chars_used <= 0:
+            return
+        with self._state_lock:
+            p = next((prof for prof in self._store["profiles"] if prof["id"] == profile_id), None)
+            if not p:
+                return
+            self._ensure_profile_quota_fields(p)
+            p["quota_used"] = int(p.get("quota_used", 0)) + int(chars_used)
+            p["quota_remaining"] = max(0, int(p.get("quota_remaining", 0)) - int(chars_used))
+            p["quota_exhausted"] = p["quota_remaining"] <= 0
+            p["quota_updated_at"] = _now_str()
+            self._save()
+            name = p["name"]
+            rem = p["quota_remaining"]
+            lim = p["quota_limit"]
+        self.logger.log_auth_event(
+            "quota_deducted",
+            "INFO",
+            f"Tài khoản '{name}' đã dùng {chars_used} ký tự (còn {rem}/{lim})",
+            profile_id=profile_id,
+        )
+
+    def mark_quota_exhausted(self, profile_id: str, reason: str = "") -> None:
+        with self._state_lock:
+            p = next((prof for prof in self._store["profiles"] if prof["id"] == profile_id), None)
+            if not p:
+                return
+            self._ensure_profile_quota_fields(p)
+            p["quota_remaining"] = 0
+            p["quota_exhausted"] = True
+            p["quota_updated_at"] = _now_str()
+            self._save()
+            name = p["name"]
+        self.logger.log_auth_event(
+            "quota_exhausted",
+            "WARNING",
+            f"Tài khoản '{name}' đã hết hạn mức ({reason or 'API báo hết ký tự'}) — sẽ tự chuyển sang tài khoản khác",
+            profile_id=profile_id,
+        )
+
+    def reset_all_quotas(self) -> int:
+        with self._state_lock:
+            count = 0
+            for p in self._store["profiles"]:
+                self._ensure_profile_quota_fields(p)
+                p["quota_remaining"] = int(p["quota_limit"])
+                p["quota_exhausted"] = False
+                p["quota_updated_at"] = _now_str()
+                count += 1
+            self._save()
+        self.logger.log_auth_event("quota_reset_all", "INFO", f"Đã nạp lại hạn mức mặc định cho {count} tài khoản")
+        return count
+
+    def _is_profile_eligible(self, p: Dict[str, Any], exclude_ids: Optional[set] = None) -> bool:
+        self._ensure_profile_quota_fields(p)
+        if exclude_ids and p["id"] in exclude_ids:
+            return False
+        if not p.get("enabled", True):
+            return False
+        if p.get("quota_exhausted", False) or int(p.get("quota_remaining", 0)) <= 0:
+            return False
+        has_token = bool(p.get("access_token") or p.get("refresh_token"))
+        if not has_token:
+            return False
+        # Skip if access_token is expired and there is no valid refresh_token
+        acc_info = get_jwt_expiry_info(p.get("access_token"))
+        ref_info = get_jwt_expiry_info(p.get("refresh_token"))
+        if acc_info["status"] == "expired":
+            if not p.get("refresh_token") or ref_info["status"] == "expired":
+                return False
+        return True
+
+    def select_profile_for_chars(
+        self,
+        char_count: int,
+        exclude_ids: Optional[set] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Best-Fit bin-packing account selection:
+        Pick the enabled, non-exhausted account with valid token whose remaining quota >= char_count
+        and has the SMALLEST sufficient quota_remaining (so leftover quota on partially used accounts
+        is consumed first, preserving fresh accounts for larger chunks).
+        """
+        with self._state_lock:
+            candidates = []
+            for p in self._store["profiles"]:
+                if not self._is_profile_eligible(p, exclude_ids=exclude_ids):
+                    continue
+                rem = int(p.get("quota_remaining", 0))
+                if rem >= char_count:
+                    candidates.append((rem, p["id"], p["name"]))
+            if not candidates:
+                return None
+            # Sort ascending by remaining quota (tightest fit first)
+            candidates.sort(key=lambda item: item[0])
+            best_rem, best_id, best_name = candidates[0]
+            return {"id": best_id, "name": best_name, "quota_remaining": best_rem}
+
+    def get_best_available_profile(self, exclude_ids: Optional[set] = None) -> Optional[Dict[str, Any]]:
+        """
+        Return the eligible account with the LARGEST remaining quota.
+        Used by adaptive quota chunking when no single account has enough quota for a full 3000-char chunk.
+        """
+        with self._state_lock:
+            candidates = []
+            for p in self._store["profiles"]:
+                if not self._is_profile_eligible(p, exclude_ids=exclude_ids):
+                    continue
+                rem = int(p.get("quota_remaining", 0))
+                candidates.append((rem, p["id"], p["name"]))
+            if not candidates:
+                return None
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            best_rem, best_id, best_name = candidates[0]
+            return {"id": best_id, "name": best_name, "quota_remaining": best_rem}
+
+    def get_quota_summary(self) -> Dict[str, Any]:
+        with self._state_lock:
+            total_profiles = len(self._store["profiles"])
+            eligible_count = 0
+            total_limit = 0
+            total_remaining = 0
+            max_single = 0
+            for p in self._store["profiles"]:
+                self._ensure_profile_quota_fields(p)
+                total_limit += int(p.get("quota_limit", 0))
+                if self._is_profile_eligible(p):
+                    eligible_count += 1
+                    rem = int(p.get("quota_remaining", 0))
+                    total_remaining += rem
+                    max_single = max(max_single, rem)
+            return {
+                "total_profiles": total_profiles,
+                "eligible_profiles": eligible_count,
+                "total_limit": total_limit,
+                "total_remaining": total_remaining,
+                "max_single_remaining": max_single,
+            }
 
     def get_status(self, profile_id: Optional[str] = None) -> Dict[str, Any]:
         with self._state_lock:
@@ -261,9 +493,16 @@ class AuthTokenManager:
                 conn_state = "connected" if p.get("last_test_ok") is not False else "error"
                 conn_label = "Sẵn sàng" if conn_state == "connected" else "Lỗi xác thực gần nhất"
 
+            self._ensure_profile_quota_fields(p)
             return {
                 "profile_id": p["id"],
                 "profile_name": p["name"],
+                "enabled": bool(p.get("enabled", True)),
+                "quota_limit": int(p.get("quota_limit", self._default_quota())),
+                "quota_remaining": int(p.get("quota_remaining", 0)),
+                "quota_used": int(p.get("quota_used", 0)),
+                "quota_exhausted": bool(p.get("quota_exhausted", False)),
+                "quota_updated_at": p.get("quota_updated_at", ""),
                 "connection_state": conn_state,
                 "connection_label": conn_label,
                 "access_token_masked": mask_token(p.get("access_token")),

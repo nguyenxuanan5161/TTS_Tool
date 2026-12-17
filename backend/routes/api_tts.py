@@ -23,7 +23,7 @@ def estimate_tts():
     db = _svcs()["db"]
     tts_cfg = cfg.get_all().get("tts", {})
 
-    max_chars = int(body.get("max_chunk_chars") or tts_cfg.get("max_chunk_chars", 1500))
+    max_chars = int(body.get("max_chunk_chars") or tts_cfg.get("max_chunk_chars", 3000))
     do_norm = bool(body.get("normalize_text", tts_cfg.get("normalize_text", True)))
     use_dict = bool(body.get("apply_dictionary", tts_cfg.get("apply_dictionary", True)))
     dict_entries = db.list_dictionary() if use_dict else []
