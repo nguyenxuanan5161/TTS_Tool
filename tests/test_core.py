@@ -397,6 +397,61 @@ class CoreTests(unittest.TestCase):
         finally:
             logger.close()
 
+    def test_sync_quota_from_vbee_me_api(self):
+        cfg = ConfigManager(base_dir=self.root)
+        logger = LoggerService(logs_dir=self.root / "logs")
+        try:
+            jwt_tok = _make_fake_jwt(3600, "thuthao@example.com")
+            mock_session = MagicMock()
+
+            def fake_get(url, headers=None, timeout=None):
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.json.return_value = {
+                    "status": 1,
+                    "result": {
+                        "email": "thuthao@example.com",
+                        "bonus_characters": 2979,
+                        "remaining_characters": 0,
+                        "total_studio_characters": 0,
+                        "package_code": "STUDIO-FREE-V3",
+                        "studio": {
+                            "custom": {"is_locked": False, "remaining_credits": 0},
+                            "cycle": {"credits_per_cycle": 0, "remaining_credits": 0},
+                            "top_up": {"remaining_credits": 0},
+                        },
+                        "studio_usage_options": {
+                            "freemium_config": {
+                                "introductory_daily_credits": 3000,
+                                "regular_daily_credits": 3000,
+                            }
+                        },
+                    },
+                }
+                return resp
+
+            mock_session.get.side_effect = fake_get
+            auth = AuthTokenManager(
+                tokens_path=self.root / "data" / "tokens.json",
+                config=cfg,
+                logger=logger,
+                http_session=mock_session,
+            )
+            st = auth.update_tokens(access_token=jwt_tok, quota_limit=3000, quota_remaining=100)
+            res = auth.sync_quota_from_api(st["profile_id"])
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["quota_remaining"], 2979)
+            self.assertEqual(res["quota_limit"], 3000)
+            self.assertEqual(res["package_code"], "STUDIO-FREE-V3")
+
+            updated = auth.get_status(st["profile_id"])
+            self.assertEqual(updated["quota_remaining"], 2979)
+            self.assertEqual(updated["quota_limit"], 3000)
+            self.assertFalse(updated["quota_exhausted"])
+        finally:
+            logger.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,7 @@ from backend.utils.security import (
 
 REFRESH_URL = "https://accounts.vbee.vn/api/v1/auth/refresh-token"
 TEST_API_URL = "https://vbee.vn/api/v1/requests?type=STUDIO,DUBBING&limit=1"
+ME_API_URL = "https://vbee.vn/api/v1/me"
 
 VBEE_BASE_HEADERS = {
     "Accept": "application/json, text/plain, */*",
@@ -382,6 +383,177 @@ class AuthTokenManager:
             self._save()
         self.logger.log_auth_event("quota_reset_all", "INFO", f"Đã nạp lại hạn mức mặc định cho {count} tài khoản")
         return count
+
+    @staticmethod
+    def _parse_me_quota(body: Dict[str, Any], default_quota: int = 3000) -> Dict[str, Any]:
+        """Parse real remaining quota & limit from GET https://vbee.vn/api/v1/me response."""
+        res = body.get("result") if isinstance(body, dict) else None
+        if not isinstance(res, dict):
+            raise ValueError("Phản hồi /api/v1/me không chứa trường 'result' hợp lệ")
+
+        bonus = int(res.get("bonus_characters") or 0)
+        rem_chars = int(res.get("remaining_characters") or 0)
+        studio_obj = res.get("studio") if isinstance(res.get("studio"), dict) else {}
+        cycle_obj = studio_obj.get("cycle") if isinstance(studio_obj.get("cycle"), dict) else {}
+        top_up_obj = studio_obj.get("top_up") if isinstance(studio_obj.get("top_up"), dict) else {}
+        custom_obj = studio_obj.get("custom") if isinstance(studio_obj.get("custom"), dict) else {}
+
+        studio_credits = (
+            int(cycle_obj.get("remaining_credits") or 0)
+            + int(top_up_obj.get("remaining_credits") or 0)
+            + int(custom_obj.get("remaining_credits") or 0)
+        )
+        remaining = max(0, bonus + rem_chars + studio_credits)
+
+        usage_opts = res.get("studio_usage_options") if isinstance(res.get("studio_usage_options"), dict) else {}
+        freemium_cfg = usage_opts.get("freemium_config") if isinstance(usage_opts.get("freemium_config"), dict) else {}
+        freemium_daily = int(
+            freemium_cfg.get("regular_daily_credits")
+            or freemium_cfg.get("introductory_daily_credits")
+            or 0
+        )
+        cycle_limit = int(cycle_obj.get("credits_per_cycle") or 0)
+        total_studio = int(res.get("total_studio_characters") or 0)
+        limit = max(freemium_daily, cycle_limit, total_studio, remaining, int(default_quota or 3000))
+
+        return {
+            "quota_remaining": remaining,
+            "quota_limit": limit,
+            "bonus_characters": bonus,
+            "remaining_characters": rem_chars,
+            "studio_credits": studio_credits,
+            "package_code": str(res.get("package_code") or ""),
+            "email": str(res.get("email") or ""),
+        }
+
+    def sync_quota_from_api(self, profile_id: Optional[str] = None) -> Dict[str, Any]:
+        """Fetch real remaining quota from https://vbee.vn/api/v1/me and persist to profile."""
+        with self._state_lock:
+            p = self._find_profile_unlocked(profile_id)
+            pid = p["id"]
+            name = p["name"]
+            has_any_token = bool(p.get("access_token") or p.get("refresh_token"))
+
+        if not has_any_token:
+            return {
+                "ok": False,
+                "profile_id": pid,
+                "profile_name": name,
+                "error": f"Tài khoản '{name}' chưa cấu hình token.",
+            }
+
+        timeout = int(self.config.get("queue", "request_timeout_seconds", 20))
+        try:
+            token = self.get_access_token(auto_refresh=True, profile_id=pid)
+        except AuthError as exc:
+            return {"ok": False, "profile_id": pid, "profile_name": name, "error": str(exc)}
+
+        last_error = ""
+        for attempt in range(2):
+            headers = {**VBEE_BASE_HEADERS, "Authorization": f"Bearer {token}"}
+            t0 = time.perf_counter()
+            try:
+                res = self._session.get(ME_API_URL, headers=headers, timeout=timeout)
+                duration_ms = (time.perf_counter() - t0) * 1000
+                try:
+                    body = res.json()
+                except Exception:
+                    body = {"raw_text": res.text[:300]}
+
+                self.logger.log_http(
+                    method="GET",
+                    endpoint=ME_API_URL,
+                    status_code=res.status_code,
+                    duration_ms=duration_ms,
+                    response_body=body,
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+
+                if res.status_code == 401 and attempt == 0:
+                    try:
+                        token = self.refresh_access_token(profile_id=pid, previous_token=token)
+                        continue
+                    except AuthError as exc:
+                        last_error = str(exc)
+                        break
+
+                if res.status_code != 200 or not isinstance(body, dict) or body.get("status") != 1:
+                    last_error = f"API /me trả về HTTP {res.status_code}"
+                    break
+
+                parsed = self._parse_me_quota(body, default_quota=self._default_quota())
+                with self._state_lock:
+                    prof = self._find_profile_unlocked(pid)
+                    self._ensure_profile_quota_fields(prof)
+                    prof["quota_remaining"] = parsed["quota_remaining"]
+                    prof["quota_limit"] = parsed["quota_limit"]
+                    prof["quota_exhausted"] = parsed["quota_remaining"] <= 0
+                    prof["quota_updated_at"] = _now_str()
+                    prof["last_test_at"] = _now_str()
+                    prof["last_test_ok"] = True
+                    if parsed["package_code"]:
+                        prof["package_code"] = parsed["package_code"]
+                    self._save()
+
+                msg = (
+                    f"Đồng bộ hạn mức '{name}' từ Vbee API: còn "
+                    f"{parsed['quota_remaining']:,}/{parsed['quota_limit']:,}"
+                    + (f" ({parsed['package_code']})" if parsed["package_code"] else "")
+                )
+                self.logger.log_auth_event("quota_synced", "SUCCESS", msg, profile_id=pid, details=parsed)
+                return {
+                    "ok": True,
+                    "profile_id": pid,
+                    "profile_name": name,
+                    "message": msg,
+                    **parsed,
+                }
+            except requests.RequestException as exc:
+                last_error = f"Lỗi kết nối tới {ME_API_URL}: {exc}"
+                break
+            except Exception as exc:
+                last_error = str(exc)
+                break
+
+        self.logger.log_auth_event(
+            "quota_sync_failed",
+            "WARNING",
+            f"Không thể đồng bộ hạn mức '{name}' từ Vbee API: {last_error}",
+            profile_id=pid,
+        )
+        return {"ok": False, "profile_id": pid, "profile_name": name, "error": last_error}
+
+    def sync_all_quotas_from_api(self) -> Dict[str, Any]:
+        """Sync real remaining quota from https://vbee.vn/api/v1/me for all configured profiles."""
+        with self._state_lock:
+            profile_ids = [
+                (p["id"], p["name"], bool(p.get("access_token") or p.get("refresh_token")))
+                for p in self._store["profiles"]
+            ]
+
+        synced = 0
+        failed = 0
+        skipped = 0
+        results: List[Dict[str, Any]] = []
+        for pid, name, has_token in profile_ids:
+            if not has_token:
+                skipped += 1
+                results.append({"ok": False, "skipped": True, "profile_id": pid, "profile_name": name, "error": "Chưa có token"})
+                continue
+            r = self.sync_quota_from_api(profile_id=pid)
+            results.append(r)
+            if r.get("ok"):
+                synced += 1
+            else:
+                failed += 1
+
+        return {
+            "synced": synced,
+            "failed": failed,
+            "skipped": skipped,
+            "total": len(profile_ids),
+            "results": results,
+        }
 
     def _is_profile_eligible(self, p: Dict[str, Any], exclude_ids: Optional[set] = None) -> bool:
         self._ensure_profile_quota_fields(p)

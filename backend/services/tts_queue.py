@@ -482,7 +482,9 @@ class TTSQueueService:
                             is_cancelled=is_cancelled,
                         )
                         if prof_id:
-                            self.client.auth.deduct_quota(prof_id, len(chunk_text))
+                            sync_res = self.client.auth.sync_quota_from_api(prof_id)
+                            if not sync_res.get("ok"):
+                                self.client.auth.deduct_quota(prof_id, len(chunk_text))
 
                         # Silent background watermark detection & removal per chunk before merging
                         if watermark_enabled:

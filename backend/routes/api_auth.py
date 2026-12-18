@@ -57,6 +57,40 @@ def reset_all_quotas():
     return jsonify({"ok": True, "message": f"Đã nạp lại hạn mức cho {count} tài khoản", "quota_summary": _auth().get_quota_summary()})
 
 
+@bp.post("/profiles/sync-quotas")
+def sync_all_quotas():
+    res = _auth().sync_all_quotas_from_api()
+    synced = res["synced"]
+    failed = res["failed"]
+    msg = f"Đã đồng bộ hạn mức từ Vbee API cho {synced} tài khoản"
+    if failed:
+        msg += f" ({failed} tài khoản lỗi)"
+    return jsonify(
+        {
+            "ok": synced > 0 or failed == 0,
+            "message": msg,
+            "data": res,
+            "quota_summary": _auth().get_quota_summary(),
+        }
+    )
+
+
+@bp.post("/profiles/<profile_id>/sync-quota")
+def sync_profile_quota(profile_id: str):
+    res = _auth().sync_quota_from_api(profile_id=profile_id)
+    if not res.get("ok"):
+        return jsonify({"ok": False, "error": res.get("error") or "Không thể đồng bộ hạn mức từ Vbee API", "data": res}), 400
+    return jsonify(
+        {
+            "ok": True,
+            "message": res.get("message") or "Đã đồng bộ hạn mức thành công",
+            "data": _auth().get_status(profile_id=profile_id),
+            "sync": res,
+            "quota_summary": _auth().get_quota_summary(),
+        }
+    )
+
+
 @bp.post("/profiles/<profile_id>/activate")
 def activate_profile(profile_id: str):
     data = _auth().activate_profile(profile_id)

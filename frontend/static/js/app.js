@@ -840,13 +840,20 @@
       }
     });
 
-    document.getElementById("btnResetAllQuotas").addEventListener("click", async () => {
+    document.getElementById("btnResetAllQuotas").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Đang đồng bộ...";
       try {
-        const res = await VbeeAPI.post("/api/auth/profiles/reset-quotas");
+        const res = await VbeeAPI.post("/api/auth/profiles/sync-quotas");
         Toast.success(res.message);
         refreshAuth();
       } catch (err) {
         Toast.error(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
       }
     });
 
@@ -923,7 +930,7 @@
               <div class="muted small">${VbeeAPI.escapeHtml(p.access_info?.claims?.email || p.access_token_masked || "Chưa có token")}</div>
             </div>
             <div class="row-actions">
-              <button class="btn btn-secondary btn-xs" data-presetq="${p.id}" title="Nạp lại hạn mức tài khoản này">↻</button>
+              <button class="btn btn-secondary btn-xs" data-presetq="${p.id}" title="Đồng bộ hạn mức thực tế từ Vbee API (/api/v1/me)">↻</button>
               ${!p.is_active ? `<button class="btn btn-secondary btn-xs" data-pact="${p.id}">Chọn</button>` : ""}
               ${(profRes.data || []).length > 1 ? `<button class="btn btn-danger-outline btn-xs" data-pdel="${p.id}" data-pname="${VbeeAPI.escapeHtml(p.name)}">Xóa</button>` : ""}
             </div>
@@ -933,9 +940,16 @@
 
       listEl.querySelectorAll("[data-presetq]").forEach((b) =>
         b.addEventListener("click", async () => {
-          const r = await VbeeAPI.put(`/api/auth/profiles/${b.dataset.presetq}/quota`, { reset_exhausted: true });
-          Toast.success(r.message);
-          refreshAuth();
+          b.disabled = true;
+          try {
+            const r = await VbeeAPI.post(`/api/auth/profiles/${b.dataset.presetq}/sync-quota`);
+            Toast.success(r.message);
+            refreshAuth();
+          } catch (err) {
+            Toast.error(err.message);
+          } finally {
+            b.disabled = false;
+          }
         })
       );
 
