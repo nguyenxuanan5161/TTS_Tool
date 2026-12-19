@@ -615,6 +615,72 @@ class CoreTests(unittest.TestCase):
         finally:
             app.extensions["vbee_services"]["logger"].close()
 
+    def test_sync_quota_triggers_daily_online_reset(self):
+        cfg = ConfigManager(base_dir=self.root)
+        logger = LoggerService(logs_dir=self.root / "logs")
+        try:
+            jwt_tok = _make_fake_jwt(7200, "thuydai655@gmail.com")
+            mock_session = MagicMock()
+            state = {"online_called": False, "me_calls": 0}
+
+            def fake_get(url, headers=None, timeout=None):
+                state["me_calls"] += 1
+                resp = MagicMock()
+                resp.status_code = 200
+                if not state["online_called"]:
+                    resp.json.return_value = {
+                        "status": 1,
+                        "result": {
+                            "email": "thuydai655@gmail.com",
+                            "bonus_characters": 16,
+                            "remaining_characters": 0,
+                            "last_reset_to_default_at": "2025-11-30T00:49:29.770Z",
+                            "package_code": "STUDIO-FREE-V3",
+                            "studio_usage_options": {"freemium_config": {"regular_daily_credits": 3000}},
+                        },
+                    }
+                else:
+                    resp.json.return_value = {
+                        "status": 1,
+                        "result": {
+                            "email": "thuydai655@gmail.com",
+                            "bonus_characters": 3000,
+                            "remaining_characters": 0,
+                            "last_reset_to_default_at": "2026-12-19T09:06:51.043Z",
+                            "package_code": "STUDIO-FREE-V3",
+                            "studio_usage_options": {"freemium_config": {"regular_daily_credits": 3000}},
+                        },
+                    }
+                return resp
+
+            def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
+                if "/api/v1/online" in url and json == {"isInitial": True}:
+                    state["online_called"] = True
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.json.return_value = {"status": 1}
+                return resp
+
+            mock_session.get.side_effect = fake_get
+            mock_session.post.side_effect = fake_post
+
+            auth = AuthTokenManager(
+                tokens_path=self.root / "data" / "tokens.json",
+                config=cfg,
+                logger=logger,
+                http_session=mock_session,
+            )
+            st = auth.update_tokens(name="thuydai655", access_token=jwt_tok, quota_limit=3000, quota_remaining=16)
+            res = auth.sync_quota_from_api(st["profile_id"], online_wait_seconds=0)
+
+            self.assertTrue(res["ok"])
+            self.assertTrue(state["online_called"])
+            self.assertEqual(state["me_calls"], 2)
+            self.assertEqual(res["quota_remaining"], 3000)
+            self.assertEqual(auth.get_status(st["profile_id"])["quota_remaining"], 3000)
+        finally:
+            logger.close()
+
 
 if __name__ == "__main__":
     unittest.main()

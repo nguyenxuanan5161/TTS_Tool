@@ -22,6 +22,7 @@ vbee_auth.json
 vbee_token.txt
 vbee_profile/
 accounts.csv
+harvester_temp/
 
 # Keep empty folder structure via .gitkeep
 !data/.gitkeep
