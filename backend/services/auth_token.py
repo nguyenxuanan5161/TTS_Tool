@@ -581,7 +581,7 @@ class AuthTokenManager:
                     prof["last_test_ok"] = True
                     if parsed["package_code"]:
                         prof["package_code"] = parsed["package_code"]
-                    if parsed["email"]:
+                    if parsed["email"] and not prof.get("email"):
                         prof["email"] = parsed["email"]
                     self._save()
 
@@ -1013,6 +1013,7 @@ class AuthTokenManager:
 
             timeout = int(self.config.get("queue", "request_timeout_seconds", 20))
             cookies = {"aivoice_refresh_token": refresh_tok}
+            req_headers = {**VBEE_BASE_HEADERS, "Cookie": f"aivoice_refresh_token={refresh_tok}"}
             t0 = time.perf_counter()
             status_code = None
             resp_json: Any = None
@@ -1023,7 +1024,7 @@ class AuthTokenManager:
                 res = self._session.post(
                     REFRESH_URL,
                     json=refresh_payload or {},
-                    headers=dict(VBEE_BASE_HEADERS),
+                    headers=req_headers,
                     cookies=cookies,
                     timeout=timeout,
                 )
@@ -1064,13 +1065,25 @@ class AuthTokenManager:
                 )
                 new_refresh = normalize_raw_token(new_refresh)
 
+                new_acc_info = get_jwt_expiry_info(new_access)
+                new_email = str((new_acc_info.get("claims") or {}).get("email") or "").strip().lower()
+                old_acc_info = get_jwt_expiry_info(current_access)
+                old_email = str((old_acc_info.get("claims") or {}).get("email") or "").strip().lower()
+
                 with self._state_lock:
                     p = self._find_profile_unlocked(pid)
+                    expected_email = str(p.get("email") or old_email or "").strip().lower()
+                    if expected_email and new_email and new_email != expected_email:
+                        raise AuthError(
+                            f"Phản hồi refresh-token trả về sai tài khoản ({new_email} != {expected_email}) — đã chặn ghi đè!"
+                        )
                     p["access_token"] = new_access
                     p["refresh_token"] = new_refresh
                     p["last_refresh_at"] = _now_str()
                     p["updated_at"] = _now_str()
                     p["last_test_ok"] = True
+                    if new_email and not p.get("email"):
+                        p["email"] = new_email
                     self._save()
 
                 acc_info = get_jwt_expiry_info(new_access)
