@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css" />
+  <link rel="stylesheet" href="/static/css/style.css?v={{ asset_ver }}" />
 </head>
 <body>
   <div class="app-shell">
@@ -964,10 +964,10 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <script src="/static/js/api.js"></script>
-  <script src="/static/js/toast.js"></script>
-  <script src="/static/js/modal.js"></script>
-  <script src="/static/js/console.js"></script>
-  <script src="/static/js/app.js"></script>
+  <script src="/static/js/api.js?v={{ asset_ver }}"></script>
+  <script src="/static/js/toast.js?v={{ asset_ver }}"></script>
+  <script src="/static/js/modal.js?v={{ asset_ver }}"></script>
+  <script src="/static/js/console.js?v={{ asset_ver }}"></script>
+  <script src="/static/js/app.js?v={{ asset_ver }}"></script>
 </body>
 </html>

@@ -1188,8 +1188,10 @@
       btn.disabled = true;
       btn.textContent = "Đang đồng bộ...";
       try {
-        const res = await VbeeAPI.post("/api/auth/profiles/sync-quotas");
-        Toast.success(res.message);
+        const res = await VbeeAPI.post("/api/auth/profiles/sync-quotas", {});
+        const d = res.data || {};
+        if (d.failed > 0) Toast.warning(res.message);
+        else Toast.success(res.message);
         refreshAuth();
       } catch (err) {
         Toast.error(err.message);
@@ -1900,15 +1902,18 @@
 
     tbody.querySelectorAll("[data-psync]").forEach((b) => {
       b.addEventListener("click", async () => {
+        const orig = b.textContent;
         b.disabled = true;
+        b.textContent = "…";
         try {
-          const r = await VbeeAPI.post(`/api/auth/profiles/${b.dataset.psync}/sync-quota`);
+          const r = await VbeeAPI.post(`/api/auth/profiles/${b.dataset.psync}/sync-quota`, {});
           Toast.success(r.message);
           refreshAuth();
         } catch (err) {
           Toast.error(err.message);
         } finally {
           b.disabled = false;
+          b.textContent = orig;
         }
       });
     });

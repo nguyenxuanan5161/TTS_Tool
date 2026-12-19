@@ -75,6 +75,20 @@ def create_app(base_dir: Optional[Path] = None, start_worker: bool = True) -> Fl
     app.register_blueprint(api_history.bp)
     app.register_blueprint(api_system.bp)
 
+    @app.context_processor
+    def inject_asset_version():
+        # Cache-bust static JS/CSS automatically whenever files are updated on VPS
+        try:
+            mtimes = [
+                int(p.stat().st_mtime)
+                for p in (static_dir / "js" / "app.js", static_dir / "css" / "style.css")
+                if p.exists()
+            ]
+            ver = str(max(mtimes)) if mtimes else "1"
+        except Exception:
+            ver = "1"
+        return {"asset_ver": ver}
+
     @app.get("/")
     def index():
         return render_template("index.html")

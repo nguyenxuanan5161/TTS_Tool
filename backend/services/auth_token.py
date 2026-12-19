@@ -72,6 +72,15 @@ class AuthTokenManager:
         self._store: Dict[str, Any] = {}
         self._load()
 
+    def _clear_session_cookies(self) -> None:
+        """Prevent Vbee Set-Cookie headers from leaking between different accounts in a shared Session."""
+        cookies = getattr(self._session, "cookies", None)
+        if cookies is not None and hasattr(cookies, "clear"):
+            try:
+                cookies.clear()
+            except Exception:
+                pass
+
     def _default_quota(self) -> int:
         return int(self.config.get("auth", "default_account_quota", 3000) or 3000)
 
@@ -530,7 +539,9 @@ class AuthTokenManager:
             headers = {**VBEE_BASE_HEADERS, "Authorization": f"Bearer {token}"}
             t0 = time.perf_counter()
             try:
+                self._clear_session_cookies()
                 res = self._session.get(ME_API_URL, headers=headers, timeout=timeout)
+                self._clear_session_cookies()
                 duration_ms = (time.perf_counter() - t0) * 1000
                 try:
                     body = res.json()
@@ -1008,6 +1019,7 @@ class AuthTokenManager:
             err_msg: Optional[str] = None
 
             try:
+                self._clear_session_cookies()
                 res = self._session.post(
                     REFRESH_URL,
                     json=refresh_payload or {},
@@ -1015,6 +1027,7 @@ class AuthTokenManager:
                     cookies=cookies,
                     timeout=timeout,
                 )
+                self._clear_session_cookies()
                 status_code = res.status_code
                 try:
                     resp_json = res.json()
@@ -1106,7 +1119,9 @@ class AuthTokenManager:
         timeout = int(self.config.get("queue", "request_timeout_seconds", 20))
         t0 = time.perf_counter()
         try:
+            self._clear_session_cookies()
             res = self._session.get(TEST_API_URL, headers=headers, timeout=timeout)
+            self._clear_session_cookies()
             duration_ms = (time.perf_counter() - t0) * 1000
             try:
                 body = res.json()
