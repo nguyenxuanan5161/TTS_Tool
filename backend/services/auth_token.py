@@ -21,6 +21,9 @@ REFRESH_URL = "https://accounts.vbee.vn/api/v1/auth/refresh-token"
 TEST_API_URL = "https://vbee.vn/api/v1/requests?type=STUDIO,DUBBING&limit=1"
 ME_API_URL = "https://vbee.vn/api/v1/me"
 ONLINE_API_URL = "https://vbee.vn/api/v1/online"
+AUTHS_VERIFY_URL = "https://vbee.vn/api/v1/auths/verify"
+DEVICES_CHECK_URL = "https://vbee.vn/api/v1/devices/check"
+USER_TTS_URL = "https://vbee.vn/api/v1/user-tts"
 DEFAULT_REFRESH_PAYLOAD = {"clientId": "aivoice-web-application"}
 MAX_IMPORT_ITEMS = 100
 MAX_IMPORT_BYTES = 2 * 1024 * 1024  # 2 MB
@@ -535,7 +538,7 @@ class AuthTokenManager:
         except Exception:
             return False
 
-    def sync_quota_from_api(self, profile_id: Optional[str] = None, online_wait_seconds: float = 1.8) -> Dict[str, Any]:
+    def sync_quota_from_api(self, profile_id: Optional[str] = None, online_wait_seconds: float = 2.5) -> Dict[str, Any]:
         """Fetch real remaining quota from https://vbee.vn/api/v1/me and persist to profile."""
         with self._state_lock:
             p = self._find_profile_unlocked(profile_id)
@@ -594,43 +597,47 @@ class AuthTokenManager:
 
                 parsed = self._parse_me_quota(body, default_quota=self._default_quota())
 
-                # If Vbee hasn't run today's lazy daily reset yet, ping POST /api/v1/online {"isInitial": true}
+                # If Vbee hasn't run today's lazy daily reset yet, run the lightweight Studio wake-up sequence
                 if self._needs_daily_online_reset(parsed):
                     before_rem = parsed["quota_remaining"]
                     try:
-                        self._clear_session_cookies()
-                        on_res = self._session.post(
-                            ONLINE_API_URL,
-                            json={"isInitial": True},
-                            headers=headers,
-                            timeout=timeout,
-                        )
-                        self._clear_session_cookies()
-                        self.logger.log_http(
-                            method="POST",
-                            endpoint=ONLINE_API_URL,
-                            status_code=on_res.status_code,
-                            duration_ms=0.0,
-                            request_payload={"isInitial": True},
-                            headers={"Authorization": f"Bearer {token}"},
-                        )
-                        if on_res.status_code == 200:
-                            if online_wait_seconds > 0:
-                                time.sleep(online_wait_seconds)
+                        for method_w, url_w, payload_w in (
+                            ("GET", AUTHS_VERIFY_URL, None),
+                            ("POST", ONLINE_API_URL, {"isInitial": True}),
+                            ("POST", DEVICES_CHECK_URL, {}),
+                            ("GET", USER_TTS_URL, None),
+                        ):
                             self._clear_session_cookies()
-                            res2 = self._session.get(ME_API_URL, headers=headers, timeout=timeout)
+                            if method_w == "GET":
+                                w_res = self._session.get(url_w, headers=headers, timeout=timeout)
+                            else:
+                                w_res = self._session.post(url_w, json=payload_w, headers=headers, timeout=timeout)
                             self._clear_session_cookies()
-                            if res2.status_code == 200:
-                                body2 = res2.json()
-                                if isinstance(body2, dict) and body2.get("status") == 1:
-                                    parsed = self._parse_me_quota(body2, default_quota=self._default_quota())
-                                    if parsed["quota_remaining"] > before_rem:
-                                        self.logger.log_auth_event(
-                                            "daily_reset_triggered",
-                                            "SUCCESS",
-                                            f"Đã đánh thức cấp điểm mới hằng ngày cho '{name}' ({before_rem:,} -> {parsed['quota_remaining']:,})",
-                                            profile_id=pid,
-                                        )
+                            self.logger.log_http(
+                                method=method_w,
+                                endpoint=url_w,
+                                status_code=getattr(w_res, "status_code", None),
+                                duration_ms=0.0,
+                                request_payload=payload_w,
+                                headers={"Authorization": f"Bearer {token}"},
+                            )
+
+                        if online_wait_seconds > 0:
+                            time.sleep(online_wait_seconds)
+                        self._clear_session_cookies()
+                        res2 = self._session.get(ME_API_URL, headers=headers, timeout=timeout)
+                        self._clear_session_cookies()
+                        if res2.status_code == 200:
+                            body2 = res2.json()
+                            if isinstance(body2, dict) and body2.get("status") == 1:
+                                parsed = self._parse_me_quota(body2, default_quota=self._default_quota())
+                                if parsed["quota_remaining"] > before_rem:
+                                    self.logger.log_auth_event(
+                                        "daily_reset_triggered",
+                                        "SUCCESS",
+                                        f"Đã đánh thức cấp điểm mới hằng ngày cho '{name}' ({before_rem:,} -> {parsed['quota_remaining']:,})",
+                                        profile_id=pid,
+                                    )
                     except Exception:
                         pass
 

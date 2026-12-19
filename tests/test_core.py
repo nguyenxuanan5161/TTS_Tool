@@ -624,7 +624,8 @@ class CoreTests(unittest.TestCase):
             state = {"online_called": False, "me_calls": 0}
 
             def fake_get(url, headers=None, timeout=None):
-                state["me_calls"] += 1
+                if url.endswith("/api/v1/me"):
+                    state["me_calls"] += 1
                 resp = MagicMock()
                 resp.status_code = 200
                 if not state["online_called"]:
