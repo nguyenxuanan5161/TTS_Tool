@@ -10,7 +10,17 @@ from typing import Any, Callable, Dict, List, Optional
 from backend.utils.security import get_jwt_expiry_info, mask_token, redact_text
 from harvester.parser import build_export_package, build_single_export_item, clean_token, parse_accounts_text
 
-VBEE_STUDIO_URL = "https://studio.vbee.vn/"
+VBEE_STUDIO_URL = "https://studio.vbee.vn/studio/text-to-speech"
+
+_BLOCKED_TRACKER_DOMAINS = (
+    "google-analytics.com",
+    "googletagmanager.com",
+    "connect.facebook.net",
+    "posthog.com",
+    "hotjar.com",
+    "clarity.ms",
+    "doubleclick.net",
+)
 
 
 def _now_str() -> str:
@@ -265,12 +275,25 @@ class HarvesterSessionManager:
 
     def _launch_playwright_browser(self, p: Any) -> Any:
         channels = ["msedge", "chrome", None] if self._browser_channel == "auto" else [self._browser_channel, None]
+        launch_args = [
+            "--disable-blink-features=AutomationControlled",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--disable-features=Translate",
+            "--metrics-recording-only",
+            "--window-size=1180,820",
+        ]
         last_err = None
         for ch in channels:
             try:
                 kwargs: Dict[str, Any] = {
                     "headless": False,
-                    "args": ["--disable-blink-features=AutomationControlled"],
+                    "args": launch_args,
                 }
                 if ch:
                     kwargs["channel"] = ch
@@ -288,7 +311,25 @@ class HarvesterSessionManager:
         captured = {"access_token": "", "refresh_token": ""}
         at_captured_at: List[float] = []
 
-        context = browser.new_context(viewport={"width": 1200, "height": 820})
+        context = browser.new_context(no_viewport=True)
+
+        # Block heavy 3rd-party analytics/trackers & media to speed up load (never touch vbee.vn or cloudflare.com)
+        def _route_filter(route: Any) -> None:
+            try:
+                req = route.request
+                url_l = (req.url or "").lower()
+                if req.resource_type == "media" or any(dom in url_l for dom in _BLOCKED_TRACKER_DOMAINS):
+                    route.abort()
+                    return
+            except Exception:
+                pass
+            route.continue_()
+
+        try:
+            context.route("**/*", _route_filter)
+        except Exception:
+            pass
+
         page = context.new_page()
 
         def _on_request(req: Any) -> None:
@@ -332,6 +373,7 @@ class HarvesterSessionManager:
 
             # Auto-fill email & password ONLY (never touch Cloudflare Turnstile or submit button)
             filled = False
+            last_cookie_check = 0.0
             deadline = time.time() + 180  # 3 minutes per account for human Turnstile + login
             while time.time() < deadline:
                 if self._stop_event.is_set() or self._skip_event.is_set():
@@ -345,7 +387,7 @@ class HarvesterSessionManager:
                             'input[type="email"], input[name="email"], input[placeholder*="Email" i], input[placeholder*="điện thoại" i]'
                         ).first
                         pwd_loc = page.locator('input[type="password"], input[name="password"]').first
-                        if email_loc.is_visible(timeout=300) and pwd_loc.is_visible(timeout=300):
+                        if email_loc.count() > 0 and pwd_loc.count() > 0 and email_loc.is_visible() and pwd_loc.is_visible():
                             email_loc.fill(acc["email"])
                             pwd_loc.fill(acc["password"])
                             filled = True
@@ -355,21 +397,28 @@ class HarvesterSessionManager:
                     except Exception:
                         pass
 
-                # Check cookies for aivoice_refresh_token
-                try:
-                    for ck in context.cookies():
-                        if ck.get("name") == "aivoice_refresh_token" and ck.get("value"):
-                            captured["refresh_token"] = clean_token(ck["value"])
-                except Exception:
-                    pass
+                # Check cookies for aivoice_refresh_token (throttled to ~1s or immediately once AT is captured)
+                now_t = time.time()
+                if captured["access_token"] or (now_t - last_cookie_check >= 1.0):
+                    last_cookie_check = now_t
+                    try:
+                        for ck in context.cookies():
+                            if ck.get("name") == "aivoice_refresh_token" and ck.get("value"):
+                                captured["refresh_token"] = clean_token(ck["value"])
+                    except Exception:
+                        pass
 
-                # Stop waiting once we have both AT & RT, or 4s after AT arrived
+                # Stop waiting once we have both AT & RT, or 3s after AT arrived
                 if captured["access_token"] and captured["refresh_token"]:
                     break
-                if captured["access_token"] and at_captured_at and (time.time() - at_captured_at[0] >= 4.0):
+                if captured["access_token"] and at_captured_at and (now_t - at_captured_at[0] >= 3.0):
                     break
 
-                time.sleep(0.5)
+                # Use Playwright wait_for_timeout instead of time.sleep so the browser event loop stays responsive
+                try:
+                    page.wait_for_timeout(200)
+                except Exception:
+                    break
         finally:
             # Close ephemeral context WITHOUT clicking logout so refresh_token stays valid!
             try:
