@@ -20,6 +20,7 @@ from backend.utils.security import (
 REFRESH_URL = "https://accounts.vbee.vn/api/v1/auth/refresh-token"
 TEST_API_URL = "https://vbee.vn/api/v1/requests?type=STUDIO,DUBBING&limit=1"
 ME_API_URL = "https://vbee.vn/api/v1/me"
+DEFAULT_REFRESH_PAYLOAD = {"clientId": "aivoice-web-application"}
 MAX_IMPORT_ITEMS = 100
 MAX_IMPORT_BYTES = 2 * 1024 * 1024  # 2 MB
 
@@ -74,6 +75,12 @@ class AuthTokenManager:
     def _default_quota(self) -> int:
         return int(self.config.get("auth", "default_account_quota", 3000) or 3000)
 
+    def _default_refresh_payload(self) -> Dict[str, Any]:
+        cfg_payload = self.config.get("auth", "default_refresh_payload", DEFAULT_REFRESH_PAYLOAD)
+        if isinstance(cfg_payload, dict) and cfg_payload:
+            return dict(cfg_payload)
+        return dict(DEFAULT_REFRESH_PAYLOAD)
+
     def _ensure_profile_quota_fields(self, p: Dict[str, Any]) -> None:
         default_q = self._default_quota()
         if "enabled" not in p:
@@ -99,7 +106,7 @@ class AuthTokenManager:
                     "name": "Tài khoản mặc định",
                     "access_token": "",
                     "refresh_token": "",
-                    "refresh_payload": self.config.get("auth", "default_refresh_payload", {}),
+                    "refresh_payload": self._default_refresh_payload(),
                     "enabled": True,
                     "quota_limit": default_q,
                     "quota_remaining": default_q,
@@ -227,7 +234,7 @@ class AuthTokenManager:
             "name": clean_name,
             "access_token": normalize_raw_token(access_token),
             "refresh_token": normalize_raw_token(refresh_token),
-            "refresh_payload": refresh_payload if isinstance(refresh_payload, dict) else {},
+            "refresh_payload": refresh_payload if (isinstance(refresh_payload, dict) and refresh_payload) else self._default_refresh_payload(),
             "enabled": bool(enabled),
             "quota_limit": q_limit,
             "quota_remaining": q_rem,
@@ -976,7 +983,7 @@ class AuthTokenManager:
                 pid = p["id"]
                 current_access = p.get("access_token", "")
                 refresh_tok = p.get("refresh_token", "")
-                refresh_payload = p.get("refresh_payload", {})
+                refresh_payload = p.get("refresh_payload") or self._default_refresh_payload()
 
             # Double-checked locking: if another thread already refreshed while we waited, reuse it
             if not force and previous_token and current_access and current_access != previous_token:
@@ -1441,6 +1448,8 @@ class AuthTokenManager:
                         prof["refresh_token"] = san["refresh_token"]
                     if san["refresh_payload"]:
                         prof["refresh_payload"] = san["refresh_payload"]
+                    elif not prof.get("refresh_payload"):
+                        prof["refresh_payload"] = self._default_refresh_payload()
                     if san["email"] and not prof.get("email"):
                         prof["email"] = san["email"]
                     if mode == "update_all":
@@ -1467,7 +1476,7 @@ class AuthTokenManager:
                         "email": san["email"],
                         "access_token": san["access_token"],
                         "refresh_token": san["refresh_token"],
-                        "refresh_payload": san["refresh_payload"] if isinstance(san["refresh_payload"], dict) else {},
+                        "refresh_payload": san["refresh_payload"] if (isinstance(san["refresh_payload"], dict) and san["refresh_payload"]) else self._default_refresh_payload(),
                         "enabled": san["enabled"] if san["enabled"] is not None else True,
                         "quota_limit": q_limit,
                         "quota_remaining": q_rem,

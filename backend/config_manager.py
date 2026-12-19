@@ -124,7 +124,7 @@ class ConfigManager:
             "auth": {
                 "auto_refresh_margin_seconds": 3600,
                 "max_401_retries": 1,
-                "default_refresh_payload": {},
+                "default_refresh_payload": {"clientId": "aivoice-web-application"},
                 "auto_switch_account": True,
                 "adaptive_chunking_by_quota": True,
                 "default_account_quota": 3000,

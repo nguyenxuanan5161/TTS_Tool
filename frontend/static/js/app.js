@@ -971,11 +971,11 @@
     document.getElementById("authProfileEnabled").checked = isCreate ? true : (profile?.enabled !== false);
     document.getElementById("authAccessToken").value = "";
     document.getElementById("authRefreshToken").value = "";
-    document.getElementById("authRefreshPayload").value = JSON.stringify(
-      isCreate ? {} : (profile?.refresh_payload || {}),
-      null,
-      2
-    );
+    const defaultRefreshPayload = { clientId: "aivoice-web-application" };
+    const existingPayload = !isCreate && profile?.refresh_payload && Object.keys(profile.refresh_payload).length > 0
+      ? profile.refresh_payload
+      : defaultRefreshPayload;
+    document.getElementById("authRefreshPayload").value = JSON.stringify(existingPayload, null, 2);
     updateDrawerTokenPreview();
 
     document.getElementById("authDrawerBackdrop").hidden = false;

@@ -21,6 +21,7 @@ logs/
 vbee_auth.json
 vbee_token.txt
 vbee_profile/
+accounts.csv
 
 # Keep empty folder structure via .gitkeep
 !data/.gitkeep
