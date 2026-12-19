@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vbee Token Harvester (Local Bán Tự Động)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <div class="page-wrap">
+    <header class="topbar">
+      <div>
+        <h1>Vbee Token Harvester <span class="pill-local">LOCAL ONLY</span></h1>
+        <p class="sub">Thu thập bán tự động <code>access_token</code> &amp; <code>refresh_token</code> trên máy cá nhân để nạp vào <strong>ahntts.io.vn → Quản lý Token</strong>.</p>
+      </div>
+      <div class="top-actions">
+        <button class="btn btn-danger-outline" id="btnWipeSession" title="Xóa toàn bộ mật khẩu, token trong RAM và file tạm">🗑 Xóa sạch phiên &amp; file tạm</button>
+      </div>
+    </header>
+
+    <!-- Live Turnstile Human Prompt Banner -->
+    <div class="active-banner" id="activeBanner" hidden>
+      <div class="pulse-dot"></div>
+      <div class="active-banner-text" id="activeBannerText">Đang mở trình duyệt...</div>
+      <div class="banner-actions">
+        <button class="btn btn-secondary btn-sm" id="btnBannerSkip">⏭ Bỏ qua acc này</button>
+        <button class="btn btn-danger-outline btn-sm" id="btnBannerStop">⏹ Dừng</button>
+      </div>
+    </div>
+
+    <div class="grid-main">
+      <!-- Left: Input Accounts -->
+      <section class="card">
+        <h2 class="card-title">1. Nạp danh sách Email &amp; Mật khẩu</h2>
+        <p class="muted small mb-10">Hỗ trợ <code>email|mat_khau</code>, <code>email:mat_khau</code>, <code>email,mat_khau</code> (mỗi dòng 1 tài khoản). Mật khẩu <strong>chỉ giữ trong RAM</strong>, không ghi ra ổ đĩa và không xuất vào JSON.</p>
+
+        <div class="file-row mb-10">
+          <input type="file" id="accFileInput" accept=".txt,.csv" hidden />
+          <button type="button" class="btn btn-secondary btn-sm" id="btnChooseAccFile">📂 Chọn file .txt / .csv</button>
+          <span class="muted small" id="accFileMeta">Hoặc dán trực tiếp bên dưới</span>
+        </div>
+
+        <textarea id="accTextarea" class="textarea font-mono mb-10" rows="7" placeholder="user1@gmail.com|MatKhau123&#10;user2@gmail.com|MatKhau456"></textarea>
+
+        <div class="form-row mb-12">
+          <label for="browserSelect" class="small">Trình duyệt:</label>
+          <select id="browserSelect" class="input-select">
+            <option value="auto" selected>Tự động (Edge → Chrome)</option>
+            <option value="msedge">Microsoft Edge</option>
+            <option value="chrome">Google Chrome</option>
+          </select>
+        </div>
+
+        <div class="btn-row">
+          <button type="button" class="btn btn-secondary" id="btnLoadAccounts">Nạp danh sách</button>
+          <button type="button" class="btn btn-primary" id="btnStartHarvest">▶ Bắt đầu thu thập</button>
+        </div>
+      </section>
+
+      <!-- Right: Status, Table & Export -->
+      <section class="card">
+        <div class="card-head-row mb-10">
+          <div>
+            <h2 class="card-title">2. Kết quả thu thập &amp; Xuất JSON</h2>
+            <div class="summary-pills" id="summaryPills"></div>
+          </div>
+          <div class="export-actions">
+            <label class="checkbox-inline" title="Mặc định chỉ xuất các tài khoản đủ cả Access Token & Refresh Token">
+              <input type="checkbox" id="chkIncludeAtOnly" />
+              <span>Kèm dòng chỉ có AT</span>
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCopyBatch" disabled>📋 Sao chép lô JSON</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnDownloadBatch" disabled>⬇ Tải file .json</button>
+          </div>
+        </div>
+
+        <div class="table-wrap mb-12">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:36px">#</th>
+                <th>Email / Nhãn</th>
+                <th style="width:165px">Trạng thái</th>
+                <th style="width:120px">Access Token</th>
+                <th style="width:120px">Refresh Token</th>
+                <th style="width:140px;text-align:right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="accTbody">
+              <tr><td colspan="6" class="empty-state">Chưa nạp tài khoản nào. Hãy nhập danh sách bên trái và bấm <strong>Nạp danh sách</strong>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="log-box">
+          <div class="log-box-head">Nhật ký phiên (đã tự động che toàn bộ token &amp; mật khẩu)</div>
+          <div class="log-stream" id="logStream"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Custom Confirmation Modal -->
+  <div class="modal-backdrop" id="modalBackdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modalTitle">Xác nhận</h3>
+        <button class="icon-btn" id="modalClose" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-sm" id="modalCancel">Hủy</button>
+        <button class="btn btn-primary btn-sm" id="modalConfirm">Xác nhận</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="/static/js/harvester.js"></script>
+</body>
+</html>
