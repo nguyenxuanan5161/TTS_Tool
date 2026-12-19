@@ -146,6 +146,20 @@ class AuthTokenManager:
                 return p
         return self._store["profiles"][0]
 
+    def _compute_connection_state(self, p: Dict[str, Any], acc_info: Dict[str, Any], ref_info: Dict[str, Any]) -> tuple[str, str]:
+        margin = int(self.config.get("auth", "auto_refresh_margin_seconds", 600))
+        if not p.get("access_token") and not p.get("refresh_token"):
+            return "unconfigured", "Chưa cấu hình token"
+        if acc_info["status"] == "expired":
+            if p.get("refresh_token") and ref_info["status"] != "expired":
+                return "needs_refresh", "Access token hết hạn (có thể tự gia hạn)"
+            return "expired", "Token đã hết hạn"
+        if acc_info.get("remaining_seconds") is not None and acc_info["remaining_seconds"] <= margin:
+            return "expiring_soon", "Sắp hết hạn (sẽ tự gia hạn)"
+        if p.get("last_test_ok") is False:
+            return "error", "Lỗi xác thực gần nhất"
+        return "connected", "Sẵn sàng"
+
     def list_profiles(self) -> List[Dict[str, Any]]:
         """Return all profiles with masked tokens and JWT expiry metadata."""
         with self._state_lock:
@@ -155,10 +169,14 @@ class AuthTokenManager:
                 self._ensure_profile_quota_fields(p)
                 acc_info = get_jwt_expiry_info(p.get("access_token"))
                 ref_info = get_jwt_expiry_info(p.get("refresh_token"))
+                conn_state, conn_label = self._compute_connection_state(p, acc_info, ref_info)
+                claims = acc_info.get("claims") or {}
+                email = p.get("email") or claims.get("email") or claims.get("username") or ""
                 result.append(
                     {
                         "id": p["id"],
                         "name": p["name"],
+                        "email": email,
                         "is_active": p["id"] == active_id,
                         "enabled": bool(p.get("enabled", True)),
                         "quota_limit": int(p.get("quota_limit", self._default_quota())),
@@ -166,6 +184,8 @@ class AuthTokenManager:
                         "quota_used": int(p.get("quota_used", 0)),
                         "quota_exhausted": bool(p.get("quota_exhausted", False)),
                         "quota_updated_at": p.get("quota_updated_at", ""),
+                        "connection_state": conn_state,
+                        "connection_label": conn_label,
                         "access_token_masked": mask_token(p.get("access_token")),
                         "refresh_token_masked": mask_token(p.get("refresh_token")),
                         "has_access_token": bool(p.get("access_token")),
@@ -232,6 +252,50 @@ class AuthTokenManager:
             self._save()
         self.logger.log_auth_event("profile_deleted", "WARNING", f"Đã xóa profile {profile_id}", profile_id=profile_id)
         return True
+
+    def bulk_update_enabled(self, profile_ids: List[str], enabled: bool) -> int:
+        id_set = {str(x).strip() for x in (profile_ids or []) if str(x).strip()}
+        if not id_set:
+            raise ValueError("Vui lòng chọn ít nhất 1 tài khoản")
+        updated = 0
+        with self._state_lock:
+            for p in self._store["profiles"]:
+                if p["id"] in id_set:
+                    self._ensure_profile_quota_fields(p)
+                    p["enabled"] = bool(enabled)
+                    p["quota_updated_at"] = _now_str()
+                    updated += 1
+            if updated:
+                self._save()
+        action_label = "Bật" if enabled else "Tắt"
+        self.logger.log_auth_event(
+            "bulk_enabled_updated",
+            "INFO",
+            f"Đã {action_label.lower()} Best-Fit cho {updated} tài khoản",
+        )
+        return updated
+
+    def bulk_delete_profiles(self, profile_ids: List[str]) -> int:
+        id_set = {str(x).strip() for x in (profile_ids or []) if str(x).strip()}
+        if not id_set:
+            raise ValueError("Vui lòng chọn ít nhất 1 tài khoản để xóa")
+        with self._state_lock:
+            remaining = [p for p in self._store["profiles"] if p["id"] not in id_set]
+            if not remaining:
+                raise ValueError("Không thể xóa toàn bộ tài khoản — cần giữ lại ít nhất 1 profile.")
+            deleted = len(self._store["profiles"]) - len(remaining)
+            if deleted <= 0:
+                return 0
+            self._store["profiles"] = remaining
+            if self._store.get("active_profile_id") not in {p["id"] for p in remaining}:
+                self._store["active_profile_id"] = remaining[0]["id"]
+            self._save()
+        self.logger.log_auth_event(
+            "bulk_profiles_deleted",
+            "WARNING",
+            f"Đã xóa hàng loạt {deleted} profile tài khoản",
+        )
+        return deleted
 
     def activate_profile(self, profile_id: str) -> Dict[str, Any]:
         with self._state_lock:
@@ -493,6 +557,8 @@ class AuthTokenManager:
                     prof["last_test_ok"] = True
                     if parsed["package_code"]:
                         prof["package_code"] = parsed["package_code"]
+                    if parsed["email"]:
+                        prof["email"] = parsed["email"]
                     self._save()
 
                 msg = (
@@ -552,6 +618,98 @@ class AuthTokenManager:
             "failed": failed,
             "skipped": skipped,
             "total": len(profile_ids),
+            "results": results,
+        }
+
+    def test_all_connections(self) -> Dict[str, Any]:
+        """Test connection for all configured profiles and log progress."""
+        with self._state_lock:
+            profiles = [
+                (p["id"], p["name"], bool(p.get("access_token")))
+                for p in self._store["profiles"]
+            ]
+
+        self.logger.log_auth_event(
+            "bulk_test_start",
+            "INFO",
+            f"Bắt đầu kiểm tra kết nối hàng loạt cho {len(profiles)} tài khoản...",
+        )
+        ok_count = 0
+        fail_count = 0
+        skip_count = 0
+        results: List[Dict[str, Any]] = []
+
+        for pid, name, has_access in profiles:
+            if not has_access:
+                skip_count += 1
+                results.append({"ok": False, "skipped": True, "profile_id": pid, "profile_name": name, "message": "Chưa có access_token"})
+                continue
+            r = self.test_connection(profile_id=pid)
+            results.append({"profile_id": pid, "profile_name": name, **r})
+            if r.get("ok"):
+                ok_count += 1
+            else:
+                fail_count += 1
+
+        level = "SUCCESS" if fail_count == 0 else "WARNING"
+        self.logger.log_auth_event(
+            "bulk_test_done",
+            level,
+            f"Hoàn tất kiểm tra kết nối: {ok_count} thành công, {fail_count} lỗi, {skip_count} bỏ qua.",
+        )
+        return {
+            "succeeded": ok_count,
+            "failed": fail_count,
+            "skipped": skip_count,
+            "total": len(profiles),
+            "results": results,
+        }
+
+    def refresh_all_tokens(self) -> Dict[str, Any]:
+        """Force-refresh access tokens for all profiles that have a refresh_token."""
+        with self._state_lock:
+            profiles = [
+                (p["id"], p["name"], bool(p.get("refresh_token")))
+                for p in self._store["profiles"]
+            ]
+
+        self.logger.log_auth_event(
+            "bulk_refresh_start",
+            "INFO",
+            f"Bắt đầu làm mới token hàng loạt cho {len(profiles)} tài khoản...",
+        )
+        ok_count = 0
+        fail_count = 0
+        skip_count = 0
+        results: List[Dict[str, Any]] = []
+
+        for pid, name, has_refresh in profiles:
+            if not has_refresh:
+                skip_count += 1
+                results.append({"ok": False, "skipped": True, "profile_id": pid, "profile_name": name, "error": "Chưa có refresh_token"})
+                continue
+            try:
+                self.refresh_access_token(profile_id=pid, force=True)
+                ok_count += 1
+                results.append({"ok": True, "profile_id": pid, "profile_name": name})
+            except AuthError as exc:
+                fail_count += 1
+                results.append({"ok": False, "profile_id": pid, "profile_name": name, "error": str(exc)})
+            except Exception as exc:
+                fail_count += 1
+                results.append({"ok": False, "profile_id": pid, "profile_name": name, "error": str(exc)})
+
+        level = "SUCCESS" if fail_count == 0 else "WARNING"
+        self.logger.log_auth_event(
+            "bulk_refresh_done",
+            level,
+            f"Hoàn tất làm mới token hàng loạt: {ok_count} thành công, {fail_count} lỗi, {skip_count} bỏ qua.",
+        )
+        return {
+            "succeeded": ok_count,
+            "failed": fail_count,
+            "skipped": skip_count,
+            "total": len(profiles),
             "results": results,
         }
 

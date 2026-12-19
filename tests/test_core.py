@@ -452,6 +452,57 @@ class CoreTests(unittest.TestCase):
         finally:
             logger.close()
 
+    def test_bulk_auth_operations_and_endpoints(self):
+        app = create_app(base_dir=self.root, start_worker=False)
+        client = app.test_client()
+        auth = app.extensions["vbee_services"]["auth"]
+        try:
+            jwt1 = _make_fake_jwt(3600, "acc1@example.com")
+            jwt2 = _make_fake_jwt(3600, "acc2@example.com")
+            r1 = client.post("/api/auth/profiles", json={"name": "Acc 1", "access_token": jwt1, "quota_limit": 3000})
+            r2 = client.post("/api/auth/profiles", json={"name": "Acc 2", "access_token": jwt2, "quota_limit": 3000})
+            self.assertEqual(r1.status_code, 201)
+            self.assertEqual(r2.status_code, 201)
+            id1 = r1.get_json()["data"]["profile_id"]
+            id2 = r2.get_json()["data"]["profile_id"]
+
+            # Bulk disable Best-Fit
+            res_dis = client.post("/api/auth/profiles/bulk-enabled", json={"profile_ids": [id1, id2], "enabled": False})
+            self.assertEqual(res_dis.status_code, 200)
+            self.assertEqual(res_dis.get_json()["updated"], 2)
+            profs = {p["id"]: p for p in client.get("/api/auth/profiles").get_json()["data"]}
+            self.assertFalse(profs[id1]["enabled"])
+            self.assertFalse(profs[id2]["enabled"])
+            self.assertEqual(profs[id1]["email"], "acc1@example.com")
+            self.assertIn("connection_state", profs[id1])
+
+            # Bulk enable Best-Fit
+            res_en = client.post("/api/auth/profiles/bulk-enabled", json={"profile_ids": [id1], "enabled": True})
+            self.assertEqual(res_en.status_code, 200)
+            self.assertTrue(auth.get_status(id1)["enabled"])
+
+            # Bulk delete cannot remove ALL profiles
+            all_ids = [p["id"] for p in auth.list_profiles()]
+            res_bad = client.post("/api/auth/profiles/bulk-delete", json={"profile_ids": all_ids})
+            self.assertEqual(res_bad.status_code, 400)
+
+            # Bulk delete subset succeeds
+            res_del = client.post("/api/auth/profiles/bulk-delete", json={"profile_ids": [id1, id2]})
+            self.assertEqual(res_del.status_code, 200)
+            self.assertEqual(res_del.get_json()["deleted"], 2)
+            self.assertEqual(len(auth.list_profiles()), 1)
+
+            # Verify index HTML renders cleanly with new auth view elements
+            html = client.get("/").get_data(as_text=True)
+            self.assertIn('id="authOverviewStrip"', html)
+            self.assertIn('id="authProfileTable"', html)
+            self.assertIn('id="authDrawerBackdrop"', html)
+            self.assertIn('id="authQuickJson"', html)
+            self.assertIn('id="btnTestAllTokens"', html)
+            self.assertIn('id="btnRefreshAllTokens"', html)
+        finally:
+            app.extensions["vbee_services"]["logger"].close()
+
 
 if __name__ == "__main__":
     unittest.main()

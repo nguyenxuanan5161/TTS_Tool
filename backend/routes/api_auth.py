@@ -140,3 +140,39 @@ def refresh_token():
             "data": _auth().get_status(profile_id=body.get("profile_id")),
         }
     )
+
+
+@bp.post("/profiles/test-all")
+def test_all_profiles():
+    res = _auth().test_all_connections()
+    msg = f"Kiểm tra kết nối hoàn tất: {res['succeeded']} thành công, {res['failed']} lỗi"
+    if res["skipped"]:
+        msg += f", {res['skipped']} bỏ qua"
+    return jsonify({"ok": True, "message": msg, "data": res, "quota_summary": _auth().get_quota_summary()})
+
+
+@bp.post("/profiles/refresh-all")
+def refresh_all_profiles():
+    res = _auth().refresh_all_tokens()
+    msg = f"Làm mới token hoàn tất: {res['succeeded']} thành công, {res['failed']} lỗi"
+    if res["skipped"]:
+        msg += f", {res['skipped']} bỏ qua"
+    return jsonify({"ok": True, "message": msg, "data": res, "quota_summary": _auth().get_quota_summary()})
+
+
+@bp.post("/profiles/bulk-enabled")
+def bulk_update_enabled():
+    body = request.get_json(silent=True) or {}
+    ids = body.get("profile_ids") or []
+    enabled = bool(body.get("enabled", True))
+    count = _auth().bulk_update_enabled(ids, enabled)
+    label = "bật" if enabled else "tắt"
+    return jsonify({"ok": True, "message": f"Đã {label} Best-Fit cho {count} tài khoản", "updated": count, "quota_summary": _auth().get_quota_summary()})
+
+
+@bp.post("/profiles/bulk-delete")
+def bulk_delete_profiles():
+    body = request.get_json(silent=True) or {}
+    ids = body.get("profile_ids") or []
+    deleted = _auth().bulk_delete_profiles(ids)
+    return jsonify({"ok": True, "message": f"Đã xóa {deleted} tài khoản", "deleted": deleted, "quota_summary": _auth().get_quota_summary()})

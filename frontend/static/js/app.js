@@ -5,7 +5,17 @@
     presets: [],
     settings: null,
     authStatus: null,
-    tokenRemainingSec: null,
+    authProfiles: [],
+    authQuotaSummary: null,
+    authFetchedAt: 0,
+    authFilter: "all",
+    authSearch: "",
+    authSort: "default",
+    selectedProfileIds: new Set(),
+    drawerMode: "edit",
+    drawerProfileId: null,
+    activeAccessExpMs: null,
+    activeRefreshExpMs: null,
     batchItems: [],
     historyRows: [],
     selectedHistoryIds: new Set(),
@@ -39,12 +49,9 @@
     ConsoleDock.init();
     bootstrapData();
 
-    // Live token countdown ticker (1s)
+    // Single real-time token countdown source (1s) synced across topbar, overview strip & profile table
     setInterval(() => {
-      if (typeof state.tokenRemainingSec === "number") {
-        state.tokenRemainingSec = Math.max(0, state.tokenRemainingSec - 1);
-        document.getElementById("headerTokenCountdown").textContent = VbeeAPI.formatCountdown(state.tokenRemainingSec);
-      }
+      updateAllTokenCountdowns();
     }, 1000);
 
     // Periodic queue & stats refresh
@@ -772,74 +779,330 @@
   }
 
   // ================= VIEW 5: AUTH & PROFILES =================
+  function computeExpMs(info, fetchedAt) {
+    if (!info) return null;
+    if (typeof info.exp === "number" && info.exp > 0) return info.exp * 1000;
+    if (typeof info.remaining_seconds === "number") return fetchedAt + info.remaining_seconds * 1000;
+    return null;
+  }
+
+  function formatShortDuration(sec) {
+    if (sec === null || sec === undefined) return "—";
+    const s = Math.floor(Number(sec));
+    if (s <= 0) return "Hết hạn";
+    const days = Math.floor(s / 86400);
+    const hrs = Math.floor((s % 86400) / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const remS = s % 60;
+    if (days >= 1) return `${days}d ${hrs}h`;
+    if (hrs >= 1) return `${hrs}h ${String(mins).padStart(2, "0")}m`;
+    return `${mins}m ${String(remS).padStart(2, "0")}s`;
+  }
+
+  function classifyTokenLevel(sec, kind) {
+    if (sec === null || sec === undefined) return "muted";
+    if (sec <= 0) return "err";
+    const warnThreshold = kind === "refresh" ? 86400 * 3 : 600; // 3 days for refresh, 10 mins for access
+    if (sec <= warnThreshold) return "warn";
+    return "ok";
+  }
+
+  function updateAllTokenCountdowns() {
+    const now = Date.now();
+    // 1. Topbar + Overview Active Access Token
+    const accRem = state.activeAccessExpMs !== null ? Math.max(0, Math.floor((state.activeAccessExpMs - now) / 1000)) : null;
+    const refRem = state.activeRefreshExpMs !== null ? Math.max(0, Math.floor((state.activeRefreshExpMs - now) / 1000)) : null;
+
+    const topEl = document.getElementById("headerTokenCountdown");
+    if (topEl) topEl.textContent = VbeeAPI.formatCountdown(accRem);
+
+    const ovAcc = document.getElementById("ovActiveAccessTimer");
+    if (ovAcc) ovAcc.textContent = VbeeAPI.formatCountdown(accRem);
+
+    const ovRef = document.getElementById("ovActiveRefreshTimer");
+    if (ovRef) {
+      if (refRem !== null) ovRef.textContent = formatShortDuration(refRem);
+      else ovRef.textContent = state.authStatus?.has_refresh_token ? "Opaque" : "Chưa có";
+    }
+
+    // 2. Every live pill in the profile table
+    document.querySelectorAll("[data-exp-ms]").forEach((el) => {
+      const expMs = Number(el.dataset.expMs);
+      if (!Number.isFinite(expMs)) return;
+      const kind = el.dataset.expKind || "access";
+      const rem = Math.max(0, Math.floor((expMs - now) / 1000));
+      el.textContent = formatShortDuration(rem);
+      el.className = `token-pill ${classifyTokenLevel(rem, kind)}`;
+    });
+  }
+
+  function decodeJwtPayload(token) {
+    try {
+      const raw = String(token || "").replace(/^Bearer\s+/i, "").trim();
+      const parts = raw.split(".");
+      if (parts.length < 2) return null;
+      let b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      const jsonStr = decodeURIComponent(
+        atob(b64)
+          .split("")
+          .map((c) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
+          .join("")
+      );
+      return JSON.parse(jsonStr);
+    } catch {
+      return null;
+    }
+  }
+
+  function suggestNameFromToken(token) {
+    const claims = decodeJwtPayload(token);
+    if (!claims) return "";
+    const email = claims.email || claims.preferred_username || claims.username || "";
+    if (!email) return "";
+    return email.includes("@") ? email.split("@")[0] : email;
+  }
+
+  function parseQuickJsonToDrawer(rawText, silent = false) {
+    const text = (rawText || "").trim();
+    if (!text) return false;
+    try {
+      const obj = JSON.parse(text);
+      const src = (obj && typeof obj.result === "object" && obj.result) ? obj.result : obj;
+      const acc = src.access_token || src.accessToken || "";
+      const ref = src.refresh_token || src.refreshToken || "";
+      if (!acc && !ref) {
+        if (!silent) Toast.warning("JSON không chứa trường access_token hoặc refresh_token.");
+        return false;
+      }
+      if (acc) document.getElementById("authAccessToken").value = acc;
+      if (ref) document.getElementById("authRefreshToken").value = ref;
+
+      const nameEl = document.getElementById("authProfileName");
+      if (!nameEl.value.trim()) {
+        const suggested = suggestNameFromToken(acc || ref);
+        if (suggested) nameEl.value = suggested;
+      }
+      Toast.success("Đã bóc tách token từ JSON thành công!");
+      return true;
+    } catch {
+      if (!silent) Toast.error("Nội dung dán vào không phải JSON hợp lệ.");
+      return false;
+    }
+  }
+
+  function openAuthDrawer(mode, profile = null) {
+    state.drawerMode = mode;
+    state.drawerProfileId = profile ? profile.id : null;
+    const isCreate = mode === "create";
+
+    document.getElementById("authDrawerTitle").textContent = isCreate
+      ? "+ Thêm Profile tài khoản mới"
+      : `Cập nhật Profile: ${profile?.name || ""}`;
+    document.getElementById("btnSaveTokens").textContent = isCreate ? "Tạo & Lưu Token" : "Lưu Token";
+
+    document.getElementById("authQuickJson").value = "";
+    document.getElementById("authProfileName").value = isCreate ? "" : (profile?.name || "");
+    document.getElementById("authQuotaLimit").value = isCreate ? 3000 : (profile?.quota_limit ?? 3000);
+    document.getElementById("authQuotaRemaining").value = isCreate ? 3000 : (profile?.quota_remaining ?? 3000);
+    document.getElementById("authProfileEnabled").checked = isCreate ? true : (profile?.enabled !== false);
+    document.getElementById("authAccessToken").value = "";
+    document.getElementById("authRefreshToken").value = "";
+    document.getElementById("authRefreshPayload").value = JSON.stringify(
+      isCreate ? {} : (profile?.refresh_payload || {}),
+      null,
+      2
+    );
+
+    document.getElementById("authDrawerBackdrop").hidden = false;
+    setTimeout(() => document.getElementById("authProfileName").focus(), 40);
+  }
+
+  function closeAuthDrawer() {
+    document.getElementById("authDrawerBackdrop").hidden = true;
+    state.drawerProfileId = null;
+  }
+
+  let activeMenuProfileId = null;
+  let menuOpenedAt = 0;
+
+  function closeAllActionMenus() {
+    const menu = document.getElementById("authFloatingMenu");
+    if (menu) {
+      menu.hidden = true;
+      menu.innerHTML = "";
+    }
+    activeMenuProfileId = null;
+  }
+
+  function closeActionMenusOnScroll() {
+    if (Date.now() - menuOpenedAt < 180) return;
+    closeAllActionMenus();
+  }
+
+  function openAuthActionMenu(anchorBtn, profile, totalProfiles) {
+    const menu = document.getElementById("authFloatingMenu");
+    if (!menu) return;
+
+    if (!menu.hidden && activeMenuProfileId === profile.id) {
+      closeAllActionMenus();
+      return;
+    }
+
+    activeMenuProfileId = profile.id;
+    menuOpenedAt = Date.now();
+    menu.innerHTML = `
+      ${!profile.is_active ? `<button type="button" class="action-menu-item" data-mact="activate">✓ Chọn làm chính</button>` : ""}
+      <button type="button" class="action-menu-item" data-mact="test">⚡ Test Token</button>
+      <button type="button" class="action-menu-item" data-mact="refresh">🔄 Làm mới Token</button>
+      <button type="button" class="action-menu-item" data-mact="edit">✎ Sửa thông tin</button>
+      ${totalProfiles > 1 ? `<div class="action-menu-divider"></div><button type="button" class="action-menu-item danger" data-mact="delete">🗑 Xóa Profile</button>` : ""}
+    `;
+
+    // Show off-screen briefly to measure exact height/width
+    menu.style.visibility = "hidden";
+    menu.hidden = false;
+    const rect = anchorBtn.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const margin = 8;
+
+    let left = rect.right - menuRect.width;
+    if (left < margin) left = margin;
+    if (left + menuRect.width > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - menuRect.width - margin);
+    }
+
+    // Flip upward if not enough room below button
+    let top = rect.bottom + 4;
+    if (top + menuRect.height > window.innerHeight - margin) {
+      top = Math.max(margin, rect.top - menuRect.height - 4);
+    }
+
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.visibility = "visible";
+
+    menu.querySelectorAll("[data-mact]").forEach((item) => {
+      item.addEventListener("click", async () => {
+        const action = item.dataset.mact;
+        closeAllActionMenus();
+        if (action === "activate") {
+          try {
+            const r = await VbeeAPI.post(`/api/auth/profiles/${profile.id}/activate`);
+            Toast.success(r.message);
+            refreshAuth();
+          } catch (err) {
+            Toast.error(err.message);
+          }
+        } else if (action === "test") {
+          try {
+            const r = await VbeeAPI.post("/api/auth/test", { profile_id: profile.id });
+            Toast.success(r.data?.message || "Kết nối thành công");
+          } catch (err) {
+            CustomModal.alertBox({
+              type: "warning",
+              title: "Kiểm tra kết nối thất bại",
+              message: err.message,
+              technicalDetail: err.payload || "",
+            });
+          } finally {
+            refreshAuth();
+          }
+        } else if (action === "refresh") {
+          try {
+            const r = await VbeeAPI.post("/api/auth/refresh", { profile_id: profile.id });
+            Toast.success(r.message);
+          } catch (err) {
+            CustomModal.alertBox({
+              type: "error",
+              title: "Làm mới token thất bại",
+              message: err.message,
+            });
+          } finally {
+            refreshAuth();
+          }
+        } else if (action === "edit") {
+          openAuthDrawer("edit", profile);
+        } else if (action === "delete") {
+          const ans = await CustomModal.confirmDelete({
+            title: "Xóa Profile tài khoản",
+            targetLabel: profile.name,
+            description: "Token của profile này sẽ bị xóa khỏi data/tokens.json.",
+          });
+          if (!ans.confirmed) return;
+          try {
+            await VbeeAPI.del(`/api/auth/profiles/${profile.id}`);
+            state.selectedProfileIds.delete(profile.id);
+            Toast.success("Đã xóa profile");
+            refreshAuth();
+          } catch (err) {
+            Toast.error(err.message);
+          }
+        }
+      });
+    });
+  }
+
   function initAuthView() {
-    document.getElementById("btnTestToken").addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      try {
-        const res = await VbeeAPI.post("/api/auth/test", {});
-        Toast.success(res.data.message);
-      } catch (err) {
-        CustomModal.alertBox({
-          type: "warning",
-          title: "Kiểm tra kết nối thất bại",
-          message: err.message,
-          technicalDetail: err.payload || "",
-        });
-      } finally {
-        btn.disabled = false;
-        refreshAuth();
+    // Close floating menu on outside click, Escape, scroll, or resize
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#authFloatingMenu") && !e.target.closest("[data-pmenu]")) {
+        closeAllActionMenus();
+      }
+    });
+    window.addEventListener("resize", closeAllActionMenus);
+    const tableWrap = document.querySelector(".auth-table-wrap");
+    if (tableWrap) tableWrap.addEventListener("scroll", closeActionMenusOnScroll, { passive: true });
+    const contentArea = document.getElementById("contentArea");
+    if (contentArea) contentArea.addEventListener("scroll", closeActionMenusOnScroll, { passive: true });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeAllActionMenus();
+        if (!document.getElementById("authDrawerBackdrop").hidden) closeAuthDrawer();
       }
     });
 
-    document.getElementById("btnRefreshTokenNow").addEventListener("click", async (e) => {
+    // Header bulk actions: Test All & Refresh All
+    document.getElementById("btnTestAllTokens").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
+      const orig = btn.textContent;
       btn.disabled = true;
+      btn.textContent = "Đang kiểm tra...";
       try {
-        const res = await VbeeAPI.post("/api/auth/refresh", {});
-        Toast.success(res.message);
-      } catch (err) {
-        CustomModal.alertBox({
-          type: "error",
-          title: "Làm mới token thất bại",
-          message: err.message,
-        });
-      } finally {
-        btn.disabled = false;
-        refreshAuth();
-      }
-    });
-
-    document.getElementById("btnSaveTokens").addEventListener("click", async () => {
-      const name = document.getElementById("authProfileName").value.trim();
-      const access = document.getElementById("authAccessToken").value.trim();
-      const refresh = document.getElementById("authRefreshToken").value.trim();
-      const payloadRaw = document.getElementById("authRefreshPayload").value.trim() || "{}";
-      const quota_limit = Number(document.getElementById("authQuotaLimit").value || 3000);
-      const quota_remaining = Number(document.getElementById("authQuotaRemaining").value || 0);
-      const enabled = document.getElementById("authProfileEnabled").checked;
-      let refresh_payload;
-      try {
-        refresh_payload = JSON.parse(payloadRaw);
-      } catch {
-        return Toast.error("Refresh Payload không phải JSON hợp lệ.");
-      }
-
-      const body = { name, refresh_payload, quota_limit, quota_remaining, enabled };
-      if (access) body.access_token = access;
-      if (refresh) body.refresh_token = refresh;
-
-      try {
-        const res = await VbeeAPI.post("/api/auth/token", body);
-        Toast.success(res.message);
-        document.getElementById("authAccessToken").value = "";
-        document.getElementById("authRefreshToken").value = "";
-        refreshAuth();
+        const res = await VbeeAPI.post("/api/auth/profiles/test-all", {});
+        const d = res.data || {};
+        if (d.failed > 0) Toast.warning(res.message);
+        else Toast.success(res.message);
       } catch (err) {
         Toast.error(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+        refreshAuth();
       }
     });
 
+    document.getElementById("btnRefreshAllTokens").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Đang làm mới...";
+      try {
+        const res = await VbeeAPI.post("/api/auth/profiles/refresh-all", {});
+        const d = res.data || {};
+        if (d.failed > 0) Toast.warning(res.message);
+        else Toast.success(res.message);
+      } catch (err) {
+        Toast.error(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+        refreshAuth();
+      }
+    });
+
+    // Toolbar: Sync quotas & New Profile
     document.getElementById("btnResetAllQuotas").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       const origText = btn.textContent;
@@ -857,29 +1120,421 @@
       }
     });
 
-    document.getElementById("btnNewProfile").addEventListener("click", async () => {
-      const name = await CustomModal.promptInput({
-        title: "Tạo Profile tài khoản mới",
-        label: "Tên Profile",
-        placeholder: "Ví dụ: Tài khoản phụ 2",
+    document.getElementById("btnNewProfile").addEventListener("click", () => {
+      openAuthDrawer("create");
+    });
+
+    // Search, Sort & Filter Chips
+    document.getElementById("authSearchInput").addEventListener("input", (e) => {
+      state.authSearch = (e.target.value || "").trim().toLowerCase();
+      renderAuthTable();
+    });
+    document.getElementById("authSortSelect").addEventListener("change", (e) => {
+      state.authSort = e.target.value || "default";
+      renderAuthTable();
+    });
+    document.querySelectorAll("#authFilterChips .filter-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.authFilter = chip.dataset.afilter || "all";
+        document.querySelectorAll("#authFilterChips .filter-chip").forEach((c) => c.classList.toggle("active", c === chip));
+        renderAuthTable();
       });
-      if (!name) return;
+    });
+
+    // Select All & Bulk Selection Actions
+    document.getElementById("authSelectAll").addEventListener("change", (e) => {
+      const checked = e.target.checked;
+      getFilteredProfiles().forEach((p) => {
+        if (checked) state.selectedProfileIds.add(p.id);
+        else state.selectedProfileIds.delete(p.id);
+      });
+      renderAuthTable();
+    });
+
+    document.getElementById("btnBulkClear").addEventListener("click", () => {
+      state.selectedProfileIds.clear();
+      renderAuthTable();
+    });
+
+    document.getElementById("btnBulkEnable").addEventListener("click", async () => {
+      const ids = Array.from(state.selectedProfileIds);
+      if (!ids.length) return;
       try {
-        await VbeeAPI.post("/api/auth/profiles", { name });
-        Toast.success(`Đã tạo profile "${name}"`);
+        const r = await VbeeAPI.post("/api/auth/profiles/bulk-enabled", { profile_ids: ids, enabled: true });
+        Toast.success(r.message);
+        state.selectedProfileIds.clear();
         refreshAuth();
       } catch (err) {
         Toast.error(err.message);
       }
+    });
+
+    document.getElementById("btnBulkDisable").addEventListener("click", async () => {
+      const ids = Array.from(state.selectedProfileIds);
+      if (!ids.length) return;
+      try {
+        const r = await VbeeAPI.post("/api/auth/profiles/bulk-enabled", { profile_ids: ids, enabled: false });
+        Toast.success(r.message);
+        state.selectedProfileIds.clear();
+        refreshAuth();
+      } catch (err) {
+        Toast.error(err.message);
+      }
+    });
+
+    document.getElementById("btnBulkDelete").addEventListener("click", async () => {
+      const ids = Array.from(state.selectedProfileIds);
+      if (!ids.length) return;
+      const ans = await CustomModal.confirmDelete({
+        title: "Xóa hàng loạt Profile tài khoản",
+        targetLabel: `${ids.length} tài khoản đã chọn`,
+        description: "Các token của những tài khoản này sẽ bị xóa khỏi data/tokens.json (hệ thống luôn giữ lại ít nhất 1 profile).",
+      });
+      if (!ans.confirmed) return;
+      try {
+        const r = await VbeeAPI.post("/api/auth/profiles/bulk-delete", { profile_ids: ids });
+        Toast.success(r.message);
+        state.selectedProfileIds.clear();
+        refreshAuth();
+      } catch (err) {
+        Toast.error(err.message);
+      }
+    });
+
+    // Drawer controls
+    document.getElementById("btnCloseAuthDrawer").addEventListener("click", closeAuthDrawer);
+    document.getElementById("btnCancelAuthDrawer").addEventListener("click", closeAuthDrawer);
+    document.getElementById("authDrawerBackdrop").addEventListener("click", (e) => {
+      if (e.target.id === "authDrawerBackdrop") closeAuthDrawer();
+    });
+
+    // Quick JSON paste
+    const quickJsonEl = document.getElementById("authQuickJson");
+    document.getElementById("btnParseQuickJson").addEventListener("click", () => {
+      parseQuickJsonToDrawer(quickJsonEl.value, false);
+    });
+    quickJsonEl.addEventListener("paste", () => {
+      setTimeout(() => parseQuickJsonToDrawer(quickJsonEl.value, true), 30);
+    });
+
+    // Clipboard Paste buttons for Access & Refresh tokens
+    async function pasteToInput(inputId, autoSuggestName) {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (!txt || !txt.trim()) return Toast.info("Clipboard đang trống.");
+        document.getElementById(inputId).value = txt.trim();
+        if (autoSuggestName) {
+          const nameEl = document.getElementById("authProfileName");
+          if (!nameEl.value.trim()) {
+            const suggested = suggestNameFromToken(txt);
+            if (suggested) nameEl.value = suggested;
+          }
+        }
+        Toast.success("Đã dán từ clipboard.");
+      } catch {
+        Toast.warning("Trình duyệt không cho đọc clipboard — hãy nhấn Ctrl+V trực tiếp vào ô.");
+      }
+    }
+    document.getElementById("btnPasteAccess").addEventListener("click", () => pasteToInput("authAccessToken", true));
+    document.getElementById("btnPasteRefresh").addEventListener("click", () => pasteToInput("authRefreshToken", true));
+
+    // Also auto-suggest profile name when pasting Access Token manually
+    document.getElementById("authAccessToken").addEventListener("input", (e) => {
+      const nameEl = document.getElementById("authProfileName");
+      if (!nameEl.value.trim()) {
+        const suggested = suggestNameFromToken(e.target.value);
+        if (suggested) nameEl.value = suggested;
+      }
+    });
+
+    // Save button (Create or Update)
+    document.getElementById("btnSaveTokens").addEventListener("click", async () => {
+      const name = document.getElementById("authProfileName").value.trim();
+      const access = document.getElementById("authAccessToken").value.trim();
+      const refresh = document.getElementById("authRefreshToken").value.trim();
+      const payloadRaw = document.getElementById("authRefreshPayload").value.trim() || "{}";
+      const quota_limit = Number(document.getElementById("authQuotaLimit").value || 3000);
+      const quota_remaining = Number(document.getElementById("authQuotaRemaining").value || 0);
+      const enabled = document.getElementById("authProfileEnabled").checked;
+
+      let refresh_payload;
+      try {
+        refresh_payload = JSON.parse(payloadRaw);
+      } catch {
+        return Toast.error("Refresh Payload không phải JSON hợp lệ.");
+      }
+
+      const btn = document.getElementById("btnSaveTokens");
+      btn.disabled = true;
+      try {
+        if (state.drawerMode === "create") {
+          const finalName = name || suggestNameFromToken(access || refresh);
+          if (!finalName) {
+            Toast.error("Vui lòng nhập Tên Profile.");
+            return;
+          }
+          const res = await VbeeAPI.post("/api/auth/profiles", {
+            name: finalName,
+            access_token: access,
+            refresh_token: refresh,
+            refresh_payload,
+            quota_limit,
+            quota_remaining,
+            enabled,
+          });
+          Toast.success(res.message || `Đã tạo profile "${finalName}"`);
+        } else {
+          const body = {
+            profile_id: state.drawerProfileId,
+            name,
+            refresh_payload,
+            quota_limit,
+            quota_remaining,
+            enabled,
+          };
+          if (access) body.access_token = access;
+          if (refresh) body.refresh_token = refresh;
+          const res = await VbeeAPI.post("/api/auth/token", body);
+          Toast.success(res.message);
+        }
+        closeAuthDrawer();
+        refreshAuth();
+      } catch (err) {
+        Toast.error(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function isProfileExpiring(p) {
+    const now = Date.now();
+    const accExp = computeExpMs(p.access_info, state.authFetchedAt);
+    const refExp = computeExpMs(p.refresh_info, state.authFetchedAt);
+    const accRem = accExp !== null ? (accExp - now) / 1000 : null;
+    const refRem = refExp !== null ? (refExp - now) / 1000 : null;
+    return (
+      p.connection_state === "expiring_soon" ||
+      p.connection_state === "needs_refresh" ||
+      (accRem !== null && accRem > 0 && accRem <= 600) ||
+      (refRem !== null && refRem > 0 && refRem <= 86400 * 3)
+    );
+  }
+
+  function isProfileError(p) {
+    return ["error", "expired", "unconfigured"].includes(p.connection_state) || p.last_test_ok === false;
+  }
+
+  function matchAuthFilter(p, filter) {
+    if (filter === "has_quota") return !p.quota_exhausted && Number(p.quota_remaining || 0) > 0;
+    if (filter === "no_quota") return p.quota_exhausted || Number(p.quota_remaining || 0) <= 0;
+    if (filter === "expiring") return isProfileExpiring(p);
+    if (filter === "error") return isProfileError(p);
+    if (filter === "disabled") return p.enabled === false;
+    return true;
+  }
+
+  function getFilteredProfiles() {
+    const q = state.authSearch;
+    let rows = (state.authProfiles || []).filter((p) => {
+      if (!matchAuthFilter(p, state.authFilter)) return false;
+      if (q) {
+        const hay = `${p.name || ""} ${p.email || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sort = state.authSort;
+    if (sort === "quota_desc") {
+      rows = [...rows].sort((a, b) => Number(b.quota_remaining || 0) - Number(a.quota_remaining || 0));
+    } else if (sort === "quota_asc") {
+      rows = [...rows].sort((a, b) => Number(a.quota_remaining || 0) - Number(b.quota_remaining || 0));
+    } else if (sort === "access_asc") {
+      rows = [...rows].sort((a, b) => {
+        const ea = computeExpMs(a.access_info, state.authFetchedAt) ?? Infinity;
+        const eb = computeExpMs(b.access_info, state.authFetchedAt) ?? Infinity;
+        return ea - eb;
+      });
+    } else if (sort === "refresh_asc") {
+      rows = [...rows].sort((a, b) => {
+        const ea = computeExpMs(a.refresh_info, state.authFetchedAt) ?? Infinity;
+        const eb = computeExpMs(b.refresh_info, state.authFetchedAt) ?? Infinity;
+        return ea - eb;
+      });
+    }
+    return rows;
+  }
+
+  function updateFilterCounts() {
+    const all = state.authProfiles || [];
+    const filters = ["all", "has_quota", "no_quota", "expiring", "error", "disabled"];
+    filters.forEach((f) => {
+      const el = document.querySelector(`[data-acount="${f}"]`);
+      if (el) el.textContent = all.filter((p) => matchAuthFilter(p, f)).length;
+    });
+  }
+
+  function renderAuthTable() {
+    updateFilterCounts();
+    const tbody = document.getElementById("authProfileTbody");
+    if (!tbody) return;
+
+    const validIds = new Set((state.authProfiles || []).map((p) => p.id));
+    for (const id of Array.from(state.selectedProfileIds)) {
+      if (!validIds.has(id)) state.selectedProfileIds.delete(id);
+    }
+
+    const rows = getFilteredProfiles();
+    const totalProfiles = (state.authProfiles || []).length;
+
+    // Update Bulk bar & select-all checkbox
+    const selCount = state.selectedProfileIds.size;
+    const bulkBar = document.getElementById("authBulkBar");
+    bulkBar.hidden = selCount === 0;
+    document.getElementById("authSelectedCount").textContent = selCount;
+    const selectAllEl = document.getElementById("authSelectAll");
+    selectAllEl.checked = rows.length > 0 && rows.every((p) => state.selectedProfileIds.has(p.id));
+    selectAllEl.indeterminate = selCount > 0 && !selectAllEl.checked;
+
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Không có tài khoản nào khớp bộ lọc hiện tại.</td></tr>`;
+      return;
+    }
+
+    const now = Date.now();
+    tbody.innerHTML = rows
+      .map((p) => {
+        const checked = state.selectedProfileIds.has(p.id) ? "checked" : "";
+        const email = (p.email || p.access_info?.claims?.email || "").trim();
+        const showEmailSub = email && email.toLowerCase() !== (p.name || "").trim().toLowerCase();
+
+        const rem = Number(p.quota_remaining || 0);
+        const lim = Math.max(1, Number(p.quota_limit || 3000));
+        const pct = Math.min(100, Math.round((rem / lim) * 100));
+        const fillCls = rem <= 0 ? "empty" : pct <= 15 ? "low" : "";
+
+        const accExpMs = computeExpMs(p.access_info, state.authFetchedAt);
+        const refExpMs = computeExpMs(p.refresh_info, state.authFetchedAt);
+
+        let accHtml = `<span class="token-pill muted">Chưa có</span>`;
+        if (accExpMs !== null) {
+          const accRem = Math.max(0, Math.floor((accExpMs - now) / 1000));
+          accHtml = `<span class="token-pill ${classifyTokenLevel(accRem, "access")}" data-exp-ms="${accExpMs}" data-exp-kind="access">${formatShortDuration(accRem)}</span>`;
+        } else if (p.has_access_token) {
+          accHtml = `<span class="token-pill muted">Không rõ</span>`;
+        }
+
+        let refHtml = `<span class="token-pill muted">Chưa có</span>`;
+        if (refExpMs !== null) {
+          const refRem = Math.max(0, Math.floor((refExpMs - now) / 1000));
+          refHtml = `<span class="token-pill ${classifyTokenLevel(refRem, "refresh")}" data-exp-ms="${refExpMs}" data-exp-kind="refresh">${formatShortDuration(refRem)}</span>`;
+        } else if (p.has_refresh_token) {
+          refHtml = `<span class="token-pill muted">Opaque</span>`;
+        }
+
+        const errBadge = isProfileError(p) ? `<span class="badge badge-failed" title="${VbeeAPI.escapeHtml(p.connection_label || "")}">Lỗi</span>` : "";
+
+        return `
+          <tr class="${p.is_active ? "active-row" : ""} ${p.enabled === false ? "disabled-row" : ""}">
+            <td><input type="checkbox" class="auth-row-cb" data-pid="${p.id}" ${checked} aria-label="Chọn ${VbeeAPI.escapeHtml(p.name)}" /></td>
+            <td>
+              <div class="auth-prof-cell">
+                <div class="auth-prof-title">
+                  <strong>${VbeeAPI.escapeHtml(p.name)}</strong>
+                  ${p.is_active ? `<span class="badge badge-completed">Đang chọn</span>` : ""}
+                  ${errBadge}
+                </div>
+                ${showEmailSub ? `<div class="auth-prof-sub">${VbeeAPI.escapeHtml(email)}</div>` : ""}
+              </div>
+            </td>
+            <td>
+              <div class="auth-quota-cell">
+                <div><strong>${rem.toLocaleString()}</strong> <span class="muted">/ ${Number(p.quota_limit || 3000).toLocaleString()}</span></div>
+                <div class="auth-quota-bar"><div class="auth-quota-fill ${fillCls}" style="width:${pct}%"></div></div>
+              </div>
+            </td>
+            <td>${accHtml}</td>
+            <td>${refHtml}</td>
+            <td style="text-align:center">
+              <label class="switch" title="${p.enabled !== false ? "Đang bật trong nhóm Best-Fit" : "Đang tắt khỏi nhóm Best-Fit"}">
+                <input type="checkbox" class="auth-toggle-enabled" data-pid="${p.id}" ${p.enabled !== false ? "checked" : ""} />
+                <span class="switch-slider"></span>
+              </label>
+            </td>
+            <td style="text-align:right">
+              <div class="auth-row-actions">
+                <button class="btn btn-secondary btn-xs" data-psync="${p.id}" title="Đồng bộ hạn mức từ Vbee API (/api/v1/me)">↻</button>
+                <button class="btn btn-secondary btn-xs" data-pmenu="${p.id}" title="Thao tác khác">⋯</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    // Bind row events
+    tbody.querySelectorAll(".auth-row-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (cb.checked) state.selectedProfileIds.add(cb.dataset.pid);
+        else state.selectedProfileIds.delete(cb.dataset.pid);
+        renderAuthTable();
+      });
+    });
+
+    tbody.querySelectorAll(".auth-toggle-enabled").forEach((sw) => {
+      sw.addEventListener("change", async () => {
+        const pid = sw.dataset.pid;
+        const enabled = sw.checked;
+        sw.disabled = true;
+        try {
+          await VbeeAPI.put(`/api/auth/profiles/${pid}/quota`, { enabled });
+          Toast.success(enabled ? "Đã bật Best-Fit cho tài khoản" : "Đã tắt Best-Fit cho tài khoản");
+          refreshAuth();
+        } catch (err) {
+          sw.checked = !enabled;
+          Toast.error(err.message);
+        } finally {
+          sw.disabled = false;
+        }
+      });
+    });
+
+    tbody.querySelectorAll("[data-psync]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          const r = await VbeeAPI.post(`/api/auth/profiles/${b.dataset.psync}/sync-quota`);
+          Toast.success(r.message);
+          refreshAuth();
+        } catch (err) {
+          Toast.error(err.message);
+        } finally {
+          b.disabled = false;
+        }
+      });
+    });
+
+    tbody.querySelectorAll("[data-pmenu]").forEach((b) => {
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const prof = (state.authProfiles || []).find((x) => x.id === b.dataset.pmenu);
+        if (prof) openAuthActionMenu(b, prof, totalProfiles);
+      });
     });
   }
 
   async function refreshAuth() {
     try {
       const [stRes, profRes] = await Promise.all([VbeeAPI.get("/api/auth/status"), VbeeAPI.get("/api/auth/profiles")]);
+      const fetchedAt = Date.now();
       const st = stRes.data;
       state.authStatus = st;
-      state.tokenRemainingSec = st.access_info ? st.access_info.remaining_seconds : null;
+      state.authProfiles = profRes.data || [];
+      state.authQuotaSummary = profRes.quota_summary || {};
+      state.authFetchedAt = fetchedAt;
+      state.activeAccessExpMs = computeExpMs(st.access_info, fetchedAt);
+      state.activeRefreshExpMs = computeExpMs(st.refresh_info, fetchedAt);
 
       // Update Header
       const dot = document.getElementById("headerConnDot");
@@ -887,96 +1542,27 @@
       if (st.connection_state === "connected") dot.classList.add("connected");
       else if (["expiring_soon", "needs_refresh"].includes(st.connection_state)) dot.classList.add("warning");
       else dot.classList.add("danger");
-
       document.getElementById("headerConnText").textContent = `${st.profile_name}: ${st.connection_label}`;
-      document.getElementById("headerTokenCountdown").textContent = VbeeAPI.formatCountdown(state.tokenRemainingSec);
 
-      // Update Auth View
-      document.getElementById("authProfileName").value = st.profile_name || "";
-      document.getElementById("authQuotaLimit").value = st.quota_limit ?? 3000;
-      document.getElementById("authQuotaRemaining").value = st.quota_remaining ?? 3000;
-      document.getElementById("authProfileEnabled").checked = st.enabled !== false;
-      document.getElementById("authRefreshPayload").value = JSON.stringify(st.refresh_payload || {}, null, 2);
+      // Update Compact Overview Strip
+      const qSum = state.authQuotaSummary;
+      const ovTotal = document.getElementById("ovTotalQuota");
+      if (ovTotal) ovTotal.textContent = `${Number(qSum.total_remaining || 0).toLocaleString()} / ${Number(qSum.total_limit || 0).toLocaleString()}`;
+      const ovElig = document.getElementById("ovEligible");
+      if (ovElig) ovElig.textContent = `${qSum.eligible_profiles || 0} / ${qSum.total_profiles || 0}`;
+      const ovMax = document.getElementById("ovMaxSingle");
+      if (ovMax) ovMax.textContent = `${Number(qSum.max_single_remaining || 0).toLocaleString()} ký tự`;
 
-      const qSum = profRes.quota_summary || {};
-      const qSumEl = document.getElementById("authQuotaSummary");
-      if (qSumEl) {
-        qSumEl.innerHTML = `
-          <div><strong>Tổng hạn mức đa tài khoản:</strong> <strong>${Number(qSum.total_remaining || 0).toLocaleString()}</strong> / ${Number(qSum.total_limit || 0).toLocaleString()} ký tự</div>
-          <div class="muted small">Tài khoản sẵn sàng: <strong>${qSum.eligible_profiles || 0}/${qSum.total_profiles || 0}</strong> • Lớn nhất còn: <strong>${Number(qSum.max_single_remaining || 0).toLocaleString()}</strong> ký tự</div>
-        `;
+      const ovName = document.getElementById("ovActiveName");
+      if (ovName) ovName.textContent = st.profile_name || "—";
+      const ovState = document.getElementById("ovActiveState");
+      if (ovState) {
+        ovState.textContent = st.connection_label || "—";
+        ovState.className = `badge ${st.connection_state === "connected" ? "badge-completed" : (["expiring_soon", "needs_refresh"].includes(st.connection_state) ? "badge-paused" : "badge-failed")}`;
       }
 
-      const acc = st.access_info || {};
-      const ref = st.refresh_info || {};
-      const claims = acc.claims || {};
-      document.getElementById("authStatusCard").innerHTML = `
-        <div><strong>Trạng thái:</strong> ${VbeeAPI.escapeHtml(st.connection_label)} • <strong>Hạn mức:</strong> ${Number(st.quota_remaining ?? 0).toLocaleString()} / ${Number(st.quota_limit ?? 3000).toLocaleString()} ký tự</div>
-        <div><strong>Tài khoản JWT:</strong> ${VbeeAPI.escapeHtml(claims.email || claims.username || "Chưa có thông tin")}</div>
-        <div><strong>Access Token:</strong> <code>${VbeeAPI.escapeHtml(st.access_token_masked || "(chưa nhập)")}</code> — Hạn còn: <strong>${VbeeAPI.escapeHtml(VbeeAPI.formatCountdown(acc.remaining_seconds))}</strong></div>
-        <div><strong>Refresh Token:</strong> <code>${VbeeAPI.escapeHtml(st.refresh_token_masked || "(chưa nhập)")}</code> — ${ref.is_jwt ? `Hạn còn: <strong>${VbeeAPI.escapeHtml(VbeeAPI.formatCountdown(ref.remaining_seconds))}</strong>` : (st.has_refresh_token ? "Đã lưu (opaque)" : "Chưa có")}</div>
-        <div class="muted small">Cập nhật gần nhất: ${VbeeAPI.escapeHtml(st.updated_at || "—")} • Gia hạn gần nhất: ${VbeeAPI.escapeHtml(st.last_refresh_at || "—")}</div>
-      `;
-
-      const listEl = document.getElementById("authProfileList");
-      listEl.innerHTML = (profRes.data || [])
-        .map(
-          (p) => `
-          <div class="profile-row ${p.is_active ? "active" : ""}">
-            <div>
-              <strong>${VbeeAPI.escapeHtml(p.name)}</strong>
-              ${p.is_active ? `<span class="badge badge-completed">Đang chọn</span>` : ""}
-              ${p.quota_exhausted ? `<span class="badge badge-failed">Hết hạn mức</span>` : (p.enabled === false ? `<span class="badge badge-paused">Tạm tắt</span>` : `<span class="badge badge-pending">Còn ${Number(p.quota_remaining || 0).toLocaleString()}/${Number(p.quota_limit || 3000).toLocaleString()}</span>`)}
-              <div class="muted small">${VbeeAPI.escapeHtml(p.access_info?.claims?.email || p.access_token_masked || "Chưa có token")}</div>
-            </div>
-            <div class="row-actions">
-              <button class="btn btn-secondary btn-xs" data-presetq="${p.id}" title="Đồng bộ hạn mức thực tế từ Vbee API (/api/v1/me)">↻</button>
-              ${!p.is_active ? `<button class="btn btn-secondary btn-xs" data-pact="${p.id}">Chọn</button>` : ""}
-              ${(profRes.data || []).length > 1 ? `<button class="btn btn-danger-outline btn-xs" data-pdel="${p.id}" data-pname="${VbeeAPI.escapeHtml(p.name)}">Xóa</button>` : ""}
-            </div>
-          </div>`
-        )
-        .join("");
-
-      listEl.querySelectorAll("[data-presetq]").forEach((b) =>
-        b.addEventListener("click", async () => {
-          b.disabled = true;
-          try {
-            const r = await VbeeAPI.post(`/api/auth/profiles/${b.dataset.presetq}/sync-quota`);
-            Toast.success(r.message);
-            refreshAuth();
-          } catch (err) {
-            Toast.error(err.message);
-          } finally {
-            b.disabled = false;
-          }
-        })
-      );
-
-      listEl.querySelectorAll("[data-pact]").forEach((b) =>
-        b.addEventListener("click", async () => {
-          const r = await VbeeAPI.post(`/api/auth/profiles/${b.dataset.pact}/activate`);
-          Toast.success(r.message);
-          refreshAuth();
-        })
-      );
-      listEl.querySelectorAll("[data-pdel]").forEach((b) =>
-        b.addEventListener("click", async () => {
-          const ans = await CustomModal.confirmDelete({
-            title: "Xóa Profile tài khoản",
-            targetLabel: b.dataset.pname,
-            description: "Token của profile này sẽ bị xóa khỏi data/tokens.json.",
-          });
-          if (!ans.confirmed) return;
-          try {
-            await VbeeAPI.del(`/api/auth/profiles/${b.dataset.pdel}`);
-            Toast.success("Đã xóa profile");
-            refreshAuth();
-          } catch (err) {
-            Toast.error(err.message);
-          }
-        })
-      );
+      renderAuthTable();
+      updateAllTokenCountdowns();
     } catch {
       // ignore
     }

@@ -350,69 +350,95 @@
           <div class="view-header">
             <div>
               <h1>Quản lý Xác thực &amp; Token (Keycloak)</h1>
-              <p class="subtitle">Theo dõi hạn JWT cục bộ, tự động gia hạn qua <code>refresh-token</code> và quản lý nhiều profile tài khoản.</p>
+              <p class="subtitle">Quản lý tập trung nhiều profile tài khoản, tự động gia hạn JWT trước 10 phút / 401 và phân bổ Best-Fit.</p>
             </div>
             <div class="header-actions">
-              <button class="btn btn-secondary btn-sm" id="btnTestToken">Kiểm tra kết nối / Test Token</button>
-              <button class="btn btn-primary btn-sm" id="btnRefreshTokenNow">Làm mới token ngay</button>
+              <button class="btn btn-secondary btn-sm" id="btnTestAllTokens" title="Kiểm tra kết nối Vbee API cho tất cả tài khoản">Kiểm tra kết nối tất cả</button>
+              <button class="btn btn-primary btn-sm" id="btnRefreshAllTokens" title="Làm mới access_token cho tất cả tài khoản có refresh_token">Làm mới tất cả</button>
             </div>
           </div>
 
-          <div class="grid-2">
-            <div class="card">
-              <h2 class="card-title">Trạng thái Profile đang hoạt động</h2>
-              <div id="authStatusCard" class="auth-status-box"></div>
-
-              <hr class="divider" />
-              <div id="authQuotaSummary" class="auth-status-box mb-12"></div>
-              <div class="label-row mb-8">
-                <h3>Danh sách Tài khoản &amp; Hạn mức</h3>
-                <div class="header-actions">
-                  <button class="btn btn-secondary btn-sm" id="btnResetAllQuotas" title="Lấy hạn mức thực tế từ Vbee API (/api/v1/me) cho tất cả tài khoản">↻ Đồng bộ hạn mức</button>
-                  <button class="btn btn-secondary btn-sm" id="btnNewProfile">+ Thêm Profile</button>
-                </div>
+          <!-- Compact Horizontal Overview Strip -->
+          <div class="auth-overview-strip mb-12" id="authOverviewStrip">
+            <div class="auth-ov-item">
+              <span class="auth-ov-label">Tổng hạn mức</span>
+              <strong class="auth-ov-val" id="ovTotalQuota">0 / 0</strong>
+            </div>
+            <div class="auth-ov-item">
+              <span class="auth-ov-label">Tài khoản sẵn sàng</span>
+              <strong class="auth-ov-val" id="ovEligible">0 / 0</strong>
+            </div>
+            <div class="auth-ov-item">
+              <span class="auth-ov-label">Lớn nhất còn</span>
+              <strong class="auth-ov-val" id="ovMaxSingle">0</strong>
+            </div>
+            <div class="auth-ov-divider"></div>
+            <div class="auth-ov-active" id="ovActiveProfile">
+              <span class="auth-ov-label">Profile đang chọn</span>
+              <div class="auth-ov-active-line">
+                <strong id="ovActiveName">—</strong>
+                <span class="badge badge-pending" id="ovActiveState">Đang tải...</span>
+                <span class="muted small">Access: <strong id="ovActiveAccessTimer">--:--:--</strong></span>
+                <span class="muted small">Refresh: <strong id="ovActiveRefreshTimer">—</strong></span>
               </div>
-              <div id="authProfileList" class="profile-list"></div>
+            </div>
+          </div>
+
+          <!-- Full-width Profiles Table Card -->
+          <div class="card">
+            <div class="auth-toolbar mb-8">
+              <div class="auth-toolbar-left">
+                <input type="search" id="authSearchInput" class="input input-sm auth-search" placeholder="Tìm theo tên profile hoặc email..." />
+                <select id="authSortSelect" class="input-select input-sm" aria-label="Sắp xếp tài khoản">
+                  <option value="default">Sắp xếp: Mặc định</option>
+                  <option value="quota_desc">Ký tự còn: Nhiều → Ít</option>
+                  <option value="quota_asc">Ký tự còn: Ít → Nhiều</option>
+                  <option value="access_asc">Access Token: Sắp hết hạn nhất</option>
+                  <option value="refresh_asc">Refresh Token: Sắp hết hạn nhất</option>
+                </select>
+              </div>
+              <div class="header-actions">
+                <button class="btn btn-secondary btn-sm" id="btnResetAllQuotas" title="Lấy hạn mức thực tế từ Vbee API (/api/v1/me) cho tất cả tài khoản">↻ Đồng bộ hạn mức</button>
+                <button class="btn btn-primary btn-sm" id="btnNewProfile">+ Thêm Profile</button>
+              </div>
             </div>
 
-            <div class="card">
-              <h2 class="card-title">Cập nhật Token &amp; Hạn mức cho Profile đang chọn</h2>
-              <p class="muted small mb-12">Token được lưu tách biệt trong <code>data/tokens.json</code> bằng cơ chế ghi atomic và luôn được che (mask) trên giao diện/log.</p>
+            <!-- Filter Chips -->
+            <div class="auth-filter-chips mb-12" id="authFilterChips" role="tablist" aria-label="Lọc nhanh tài khoản">
+              <button class="filter-chip active" data-afilter="all">Tất cả <span class="chip-count" data-acount="all">0</span></button>
+              <button class="filter-chip" data-afilter="has_quota">Còn ký tự <span class="chip-count" data-acount="has_quota">0</span></button>
+              <button class="filter-chip" data-afilter="no_quota">Hết ký tự <span class="chip-count" data-acount="no_quota">0</span></button>
+              <button class="filter-chip" data-afilter="expiring">Sắp hết hạn <span class="chip-count" data-acount="expiring">0</span></button>
+              <button class="filter-chip" data-afilter="error">Lỗi <span class="chip-count" data-acount="error">0</span></button>
+              <button class="filter-chip" data-afilter="disabled">Đang tắt <span class="chip-count" data-acount="disabled">0</span></button>
+            </div>
 
-              <div class="form-group">
-                <label for="authProfileName">Tên Profile</label>
-                <input type="text" id="authProfileName" class="input" placeholder="Ví dụ: Tài khoản chính" />
+            <!-- Multi-select Bulk Bar -->
+            <div class="auth-bulk-bar mb-12" id="authBulkBar" hidden>
+              <span class="auth-bulk-count">Đã chọn <strong id="authSelectedCount">0</strong> tài khoản</span>
+              <div class="header-actions">
+                <button class="btn btn-secondary btn-xs" id="btnBulkEnable">Bật Best-Fit</button>
+                <button class="btn btn-secondary btn-xs" id="btnBulkDisable">Tắt Best-Fit</button>
+                <button class="btn btn-danger-outline btn-xs" id="btnBulkDelete">Xóa đã chọn</button>
+                <button class="btn btn-ghost btn-xs" id="btnBulkClear">Bỏ chọn</button>
               </div>
-              <div class="grid-2">
-                <div class="form-group">
-                  <label for="authQuotaLimit">Hạn mức tối đa (ký tự)</label>
-                  <input type="number" id="authQuotaLimit" class="input" min="0" max="10000000" value="3000" />
-                </div>
-                <div class="form-group">
-                  <label for="authQuotaRemaining">Ký tự còn lại</label>
-                  <input type="number" id="authQuotaRemaining" class="input" min="0" max="10000000" value="3000" />
-                </div>
-              </div>
-              <label class="checkbox-row mb-12">
-                <input type="checkbox" id="authProfileEnabled" checked />
-                <span>Bật tài khoản này trong nhóm tự động phân bổ hạn mức (Best-Fit)</span>
-              </label>
-              <div class="form-group">
-                <label for="authAccessToken">Access Token (có thể dán kèm hoặc không kèm "Bearer ")</label>
-                <textarea id="authAccessToken" class="textarea font-mono" rows="3" placeholder="Để trống nếu giữ nguyên access_token hiện tại..."></textarea>
-              </div>
-              <div class="form-group">
-                <label for="authRefreshToken">Refresh Token (giá trị cookie <code>aivoice_refresh_token</code>)</label>
-                <textarea id="authRefreshToken" class="textarea font-mono" rows="3" placeholder="Để trống nếu giữ nguyên refresh_token hiện tại..."></textarea>
-              </div>
-              <div class="form-group">
-                <label for="authRefreshPayload">Refresh Payload JSON (theo tab Payload của <code>refresh-token</code>)</label>
-                <textarea id="authRefreshPayload" class="textarea font-mono" rows="2" placeholder='{}'></textarea>
-              </div>
-              <div class="form-actions">
-                <span class="muted small">Tự động làm mới khi còn dưới 10 phút hoặc gặp 401.</span>
-                <button class="btn btn-primary" id="btnSaveTokens">Lưu Token</button>
-              </div>
+            </div>
+
+            <div class="table-wrap auth-table-wrap">
+              <table class="data-table auth-table" id="authProfileTable">
+                <thead>
+                  <tr>
+                    <th style="width:34px"><input type="checkbox" id="authSelectAll" aria-label="Chọn tất cả" /></th>
+                    <th>Profile / Email</th>
+                    <th style="width:150px">Hạn mức</th>
+                    <th style="width:130px">Access Token</th>
+                    <th style="width:130px">Refresh Token</th>
+                    <th style="width:86px;text-align:center">Best-Fit</th>
+                    <th style="width:94px;text-align:right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="authProfileTbody"></tbody>
+              </table>
             </div>
           </div>
         </section>
@@ -737,6 +763,79 @@
     </div>
   </div>
 
+  <!-- Slide-over Drawer: Add / Edit Profile & Tokens -->
+  <div class="drawer-backdrop" id="authDrawerBackdrop" hidden>
+    <aside class="drawer-panel" id="authDrawer" role="dialog" aria-modal="true" aria-labelledby="authDrawerTitle">
+      <div class="drawer-header">
+        <div>
+          <h3 class="drawer-title" id="authDrawerTitle">Cập nhật Token &amp; Hạn mức</h3>
+          <p class="muted small" id="authDrawerSub">Lưu atomic vào <code>data/tokens.json</code>, tự che token trên UI/log.</p>
+        </div>
+        <button class="icon-btn" id="btnCloseAuthDrawer" aria-label="Đóng">✕</button>
+      </div>
+
+      <div class="drawer-body">
+        <div class="quick-json-box mb-12">
+          <div class="label-row mb-4">
+            <label for="authQuickJson"><strong>Dán nhanh JSON</strong> (từ phản hồi <code>refresh-token</code>)</label>
+            <button type="button" class="btn btn-secondary btn-xs" id="btnParseQuickJson">Tách token</button>
+          </div>
+          <textarea id="authQuickJson" class="textarea font-mono" rows="2" placeholder='Dán JSON {"status":1,"result":{"access_token":"...","refresh_token":"..."}} để tự điền...'></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="authProfileName">Tên Profile</label>
+          <input type="text" id="authProfileName" class="input" placeholder="Ví dụ: ngockha02 (tự gợi ý từ email nếu để trống)" />
+        </div>
+
+        <div class="grid-2">
+          <div class="form-group">
+            <label for="authQuotaLimit">Hạn mức tối đa (ký tự)</label>
+            <input type="number" id="authQuotaLimit" class="input" min="0" max="10000000" value="3000" />
+          </div>
+          <div class="form-group">
+            <label for="authQuotaRemaining">Ký tự còn lại</label>
+            <input type="number" id="authQuotaRemaining" class="input" min="0" max="10000000" value="3000" />
+          </div>
+        </div>
+
+        <label class="checkbox-row mb-12">
+          <input type="checkbox" id="authProfileEnabled" checked />
+          <span>Bật tài khoản này trong nhóm tự động phân bổ hạn mức (Best-Fit)</span>
+        </label>
+
+        <div class="form-group">
+          <div class="label-row mb-4">
+            <label for="authAccessToken">Access Token (kèm hoặc không kèm "Bearer ")</label>
+            <button type="button" class="btn btn-secondary btn-xs" id="btnPasteAccess">📋 Dán</button>
+          </div>
+          <textarea id="authAccessToken" class="textarea font-mono" rows="3" placeholder="Để trống nếu giữ nguyên access_token hiện tại..."></textarea>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row mb-4">
+            <label for="authRefreshToken">Refresh Token (cookie <code>aivoice_refresh_token</code>)</label>
+            <button type="button" class="btn btn-secondary btn-xs" id="btnPasteRefresh">📋 Dán</button>
+          </div>
+          <textarea id="authRefreshToken" class="textarea font-mono" rows="3" placeholder="Để trống nếu giữ nguyên refresh_token hiện tại..."></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="authRefreshPayload">Refresh Payload JSON (tab Payload của <code>refresh-token</code>)</label>
+          <textarea id="authRefreshPayload" class="textarea font-mono" rows="2" placeholder='{}'></textarea>
+        </div>
+      </div>
+
+      <div class="drawer-footer">
+        <span class="muted small">Tự làm mới khi &lt; 10 phút hoặc 401.</span>
+        <div class="header-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnCancelAuthDrawer">Hủy</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnSaveTokens">Lưu Token</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
   <!-- Custom Modal Root (Zero browser alert/confirm/prompt) -->
   <div class="modal-backdrop" id="customModalBackdrop" hidden role="dialog" aria-modal="true" aria-labelledby="customModalTitle">
     <div class="modal-card" id="customModalCard">
@@ -754,6 +853,9 @@
       <div class="modal-footer" id="customModalFooter"></div>
     </div>
   </div>
+
+  <!-- Floating Action Menu Portal (never clipped by table overflow) -->
+  <div class="action-menu action-menu-floating" id="authFloatingMenu" hidden role="menu"></div>
 
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
