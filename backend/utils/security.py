@@ -84,12 +84,14 @@ def redact_dict(data: Any) -> Any:
 
 
 def normalize_raw_token(token: str) -> str:
-    """Strip optional 'Bearer ' prefix and whitespace."""
+    """Strip optional 'Bearer ' or 'aivoice_refresh_token=' prefix and whitespace."""
     if not token:
         return ""
-    t = token.strip()
+    t = str(token).strip()
     if t.lower().startswith("bearer "):
         t = t[7:].strip()
+    if t.lower().startswith("aivoice_refresh_token="):
+        t = t.split("=", 1)[1].split(";", 1)[0].strip()
     return t
 
 
@@ -155,7 +157,7 @@ def get_jwt_expiry_info(token: Optional[str], now_ts: Optional[float] = None) ->
         if remaining <= 0:
             expired = True
             status = "expired"
-        elif remaining <= 1800:
+        elif remaining <= 3600:
             status = "expiring_soon"
     safe_claims = {
         "sub": payload.get("sub"),

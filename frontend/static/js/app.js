@@ -16,6 +16,7 @@
     drawerProfileId: null,
     activeAccessExpMs: null,
     activeRefreshExpMs: null,
+    notifiedRefreshAlertIds: new Set(),
     batchItems: [],
     historyRows: [],
     selectedHistoryIds: new Set(),
@@ -53,6 +54,11 @@
     setInterval(() => {
       updateAllTokenCountdowns();
     }, 1000);
+
+    // Periodic refresh_token <= 12h check (every 60s)
+    setInterval(() => {
+      checkRefreshTokenAlerts(false);
+    }, 60000);
 
     // Periodic queue & stats refresh
     setInterval(() => {
@@ -802,7 +808,7 @@
   function classifyTokenLevel(sec, kind) {
     if (sec === null || sec === undefined) return "muted";
     if (sec <= 0) return "err";
-    const warnThreshold = kind === "refresh" ? 86400 * 3 : 600; // 3 days for refresh, 10 mins for access
+    const warnThreshold = kind === "refresh" ? 86400 * 3 : 3600; // 3 days for refresh, 1 hour for access
     if (sec <= warnThreshold) return "warn";
     return "ok";
   }
@@ -855,12 +861,62 @@
     }
   }
 
+  function normalizeClientToken(raw) {
+    let t = String(raw || "").trim();
+    if (/^bearer\s+/i.test(t)) t = t.replace(/^bearer\s+/i, "").trim();
+    if (/^aivoice_refresh_token=/i.test(t)) {
+      t = t.split("=", 2)[1].split(";", 1)[0].trim();
+    }
+    return t;
+  }
+
   function suggestNameFromToken(token) {
-    const claims = decodeJwtPayload(token);
+    const claims = decodeJwtPayload(normalizeClientToken(token));
     if (!claims) return "";
     const email = claims.email || claims.preferred_username || claims.username || "";
     if (!email) return "";
     return email.includes("@") ? email.split("@")[0] : email;
+  }
+
+  function inspectTokenClient(raw, kind) {
+    const t = normalizeClientToken(raw);
+    if (!t) return { present: false, label: "Chưa nhập", level: "muted" };
+    const claims = decodeJwtPayload(t);
+    if (!claims) {
+      if (kind === "access") return { present: true, label: "JWT không hợp lệ", level: "err" };
+      return { present: true, label: "Opaque (đã nhận)", level: "muted" };
+    }
+    if (typeof claims.exp === "number") {
+      const rem = Math.floor(claims.exp - Date.now() / 1000);
+      return {
+        present: true,
+        label: rem <= 0 ? "Hết hạn" : formatShortDuration(rem),
+        level: classifyTokenLevel(rem, kind),
+        email: claims.email || claims.preferred_username || claims.username || "",
+      };
+    }
+    return { present: true, label: "Hợp lệ", level: "ok" };
+  }
+
+  function updateDrawerTokenPreview() {
+    const box = document.getElementById("drawerTokenPreview");
+    if (!box) return;
+    const accRaw = document.getElementById("authAccessToken").value;
+    const refRaw = document.getElementById("authRefreshToken").value;
+    if (!accRaw.trim() && !refRaw.trim()) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    const acc = inspectTokenClient(accRaw, "access");
+    const ref = inspectTokenClient(refRaw, "refresh");
+    const emailNote = acc.email || ref.email || "";
+    box.hidden = false;
+    box.innerHTML = `
+      <span>Access: <span class="token-pill ${acc.level}">${VbeeAPI.escapeHtml(acc.label)}</span></span>
+      <span>Refresh: <span class="token-pill ${ref.level}">${VbeeAPI.escapeHtml(ref.label)}</span></span>
+      ${emailNote ? `<span class="muted">JWT: <strong>${VbeeAPI.escapeHtml(emailNote)}</strong></span>` : ""}
+    `;
   }
 
   function parseQuickJsonToDrawer(rawText, silent = false) {
@@ -868,9 +924,14 @@
     if (!text) return false;
     try {
       const obj = JSON.parse(text);
-      const src = (obj && typeof obj.result === "object" && obj.result) ? obj.result : obj;
-      const acc = src.access_token || src.accessToken || "";
-      const ref = src.refresh_token || src.refreshToken || "";
+      let src = obj;
+      if (obj && Array.isArray(obj.accounts) && obj.accounts.length === 1) src = obj.accounts[0];
+      else if (obj && Array.isArray(obj.profiles) && obj.profiles.length === 1) src = obj.profiles[0];
+      else if (Array.isArray(obj) && obj.length === 1) src = obj[0];
+      if (src && typeof src.result === "object" && src.result) src = src.result;
+
+      const acc = normalizeClientToken(src?.access_token || src?.accessToken || "");
+      const ref = normalizeClientToken(src?.refresh_token || src?.refreshToken || "");
       if (!acc && !ref) {
         if (!silent) Toast.warning("JSON không chứa trường access_token hoặc refresh_token.");
         return false;
@@ -879,10 +940,12 @@
       if (ref) document.getElementById("authRefreshToken").value = ref;
 
       const nameEl = document.getElementById("authProfileName");
-      if (!nameEl.value.trim()) {
-        const suggested = suggestNameFromToken(acc || ref);
-        if (suggested) nameEl.value = suggested;
+      const explicitName = String(src?.name || src?.label || src?.profile_name || "").trim();
+      if (!nameEl.value.trim() || state.drawerMode === "create") {
+        const suggested = explicitName || suggestNameFromToken(acc || ref) || (src?.email ? String(src.email).split("@")[0] : "");
+        if (suggested && !nameEl.value.trim()) nameEl.value = suggested;
       }
+      updateDrawerTokenPreview();
       Toast.success("Đã bóc tách token từ JSON thành công!");
       return true;
     } catch {
@@ -913,9 +976,10 @@
       null,
       2
     );
+    updateDrawerTokenPreview();
 
     document.getElementById("authDrawerBackdrop").hidden = false;
-    setTimeout(() => document.getElementById("authProfileName").focus(), 40);
+    document.getElementById(isCreate ? "authQuickJson" : "authProfileName").focus();
   }
 
   function closeAuthDrawer() {
@@ -1044,12 +1108,24 @@
   }
 
   function initAuthView() {
-    // Close floating menu on outside click, Escape, scroll, or resize
+    // Close floating menu & notification panel on outside click, Escape, scroll, or resize
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#authFloatingMenu") && !e.target.closest("[data-pmenu]")) {
         closeAllActionMenus();
       }
+      const notifPanel = document.getElementById("notifPanel");
+      if (notifPanel && !notifPanel.hidden && !e.target.closest("#notifBellWrap")) {
+        notifPanel.hidden = true;
+      }
     });
+    const bellBtn = document.getElementById("btnNotifBell");
+    if (bellBtn) {
+      bellBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const panel = document.getElementById("notifPanel");
+        if (panel) panel.hidden = !panel.hidden;
+      });
+    }
     window.addEventListener("resize", closeAllActionMenus);
     const tableWrap = document.querySelector(".auth-table-wrap");
     if (tableWrap) tableWrap.addEventListener("scroll", closeActionMenusOnScroll, { passive: true });
@@ -1060,6 +1136,9 @@
       if (e.key === "Escape") {
         closeAllActionMenus();
         if (!document.getElementById("authDrawerBackdrop").hidden) closeAuthDrawer();
+        if (!document.getElementById("authImportBackdrop").hidden) closeBulkImportModal();
+        const notifPanel = document.getElementById("notifPanel");
+        if (notifPanel && !notifPanel.hidden) notifPanel.hidden = true;
       }
     });
 
@@ -1230,6 +1309,7 @@
             if (suggested) nameEl.value = suggested;
           }
         }
+        updateDrawerTokenPreview();
         Toast.success("Đã dán từ clipboard.");
       } catch {
         Toast.warning("Trình duyệt không cho đọc clipboard — hãy nhấn Ctrl+V trực tiếp vào ô.");
@@ -1238,14 +1318,20 @@
     document.getElementById("btnPasteAccess").addEventListener("click", () => pasteToInput("authAccessToken", true));
     document.getElementById("btnPasteRefresh").addEventListener("click", () => pasteToInput("authRefreshToken", true));
 
-    // Also auto-suggest profile name when pasting Access Token manually
+    // Live token preview & auto-suggest profile name when editing token fields
     document.getElementById("authAccessToken").addEventListener("input", (e) => {
       const nameEl = document.getElementById("authProfileName");
       if (!nameEl.value.trim()) {
         const suggested = suggestNameFromToken(e.target.value);
         if (suggested) nameEl.value = suggested;
       }
+      updateDrawerTokenPreview();
     });
+    document.getElementById("authRefreshToken").addEventListener("input", () => {
+      updateDrawerTokenPreview();
+    });
+
+    initBulkImportModal();
 
     // Save button (Create or Update)
     document.getElementById("btnSaveTokens").addEventListener("click", async () => {
@@ -1307,6 +1393,318 @@
     });
   }
 
+  // --- Bulk Import Modal (Flow B) ---
+  const importState = {
+    rawPayload: null,
+    previewItems: [],
+    selectedIndices: new Set(),
+    affectedIds: [],
+  };
+
+  function setImportStep(step) {
+    document.getElementById("importStepInput").hidden = step !== "input";
+    document.getElementById("importStepPreview").hidden = step !== "preview";
+    document.getElementById("importStepResult").hidden = step !== "result";
+    document.getElementById("btnImportBack").hidden = step !== "preview";
+    document.getElementById("btnImportPreview").hidden = step !== "input";
+    document.getElementById("btnImportCommit").hidden = step !== "preview";
+    document.getElementById("btnImportCancel").textContent = step === "result" ? "Đóng" : "Hủy";
+  }
+
+  function openBulkImportModal() {
+    importState.rawPayload = null;
+    importState.previewItems = [];
+    importState.selectedIndices.clear();
+    importState.affectedIds = [];
+    document.getElementById("importJsonTextarea").value = "";
+    document.getElementById("importFileInput").value = "";
+    document.getElementById("importFileMeta").textContent = "Hỗ trợ gói JSON xuất từ công cụ local (tối đa 2 MB, không lưu mật khẩu).";
+    document.getElementById("importConflictMode").value = "update_tokens_only";
+    setImportStep("input");
+    document.getElementById("authImportBackdrop").hidden = false;
+  }
+
+  function closeBulkImportModal() {
+    document.getElementById("authImportBackdrop").hidden = true;
+    importState.rawPayload = null;
+    importState.previewItems = [];
+    importState.selectedIndices.clear();
+    importState.affectedIds = [];
+    document.getElementById("importJsonTextarea").value = "";
+  }
+
+  function updateImportCommitButton() {
+    const count = importState.selectedIndices.size;
+    const btn = document.getElementById("btnImportCommit");
+    btn.textContent = `Xác nhận lưu (${count} tài khoản)`;
+    btn.disabled = count === 0;
+    const selectable = importState.previewItems.filter((x) => x.selectable);
+    const selAll = document.getElementById("importSelectAll");
+    selAll.checked = selectable.length > 0 && selectable.every((x) => importState.selectedIndices.has(x.index));
+    selAll.indeterminate = count > 0 && !selAll.checked;
+  }
+
+  function renderImportPreviewTable(counts, items) {
+    const countsEl = document.getElementById("importPreviewCounts");
+    countsEl.innerHTML = `
+      <span class="badge badge-completed">Thêm mới: ${counts.create || 0}</span>
+      <span class="badge badge-pending">Cập nhật: ${counts.update || 0}</span>
+      <span class="badge badge-paused">Cảnh báo: ${counts.warning || 0}</span>
+      <span class="badge badge-failed">Lỗi định dạng: ${counts.error || 0}</span>
+      <span class="muted small">Tổng: <strong>${counts.total || 0}</strong> mục</span>
+    `;
+
+    const tbody = document.getElementById("importPreviewTbody");
+    tbody.innerHTML = items
+      .map((item) => {
+        const checked = importState.selectedIndices.has(item.index) ? "checked" : "";
+        const disabled = item.selectable ? "" : "disabled";
+        let catBadge = "";
+        if (item.category === "create") catBadge = `<span class="badge badge-completed">Thêm mới</span>`;
+        else if (item.category === "update") catBadge = `<span class="badge badge-pending">Cập nhật</span>`;
+        else if (item.category === "warning") {
+          const sub = item.action === "update" ? "Cập nhật" : "Thêm mới";
+          catBadge = `<span class="badge badge-paused">Cảnh báo</span><div class="muted small" style="margin-top:2px">(${sub})</div>`;
+        } else {
+          catBadge = `<span class="badge badge-failed">Lỗi định dạng</span>`;
+        }
+
+        const accInfo = item.access_info || {};
+        const refInfo = item.refresh_info || {};
+        let accPill = `<span class="token-pill muted">Trống</span>`;
+        if (accInfo.present) {
+          if (!accInfo.is_jwt) accPill = `<span class="token-pill err">JWT lỗi</span>`;
+          else if (accInfo.expired) accPill = `<span class="token-pill err">Hết hạn</span>`;
+          else accPill = `<span class="token-pill ${classifyTokenLevel(accInfo.remaining_seconds, "access")}">${formatShortDuration(accInfo.remaining_seconds)}</span>`;
+        }
+
+        let refPill = `<span class="token-pill warn">Thiếu RT</span>`;
+        if (refInfo.present) {
+          if (refInfo.is_jwt) {
+            refPill = refInfo.expired
+              ? `<span class="token-pill err">Hết hạn</span>`
+              : `<span class="token-pill ${classifyTokenLevel(refInfo.remaining_seconds, "refresh")}">${formatShortDuration(refInfo.remaining_seconds)}</span>`;
+          } else {
+            refPill = `<span class="token-pill muted">Opaque</span>`;
+          }
+        }
+
+        const notes = [];
+        if (item.error) notes.push(`<div class="import-warn-item err">✕ ${VbeeAPI.escapeHtml(item.error)}</div>`);
+        (item.warnings || []).forEach((w) => {
+          const isSevere = /hết hạn|không đúng định dạng|Lệch email/i.test(w);
+          notes.push(`<div class="import-warn-item ${isSevere ? "err" : ""}">⚠ ${VbeeAPI.escapeHtml(w)}</div>`);
+        });
+        if (item.matched_profile_name) {
+          notes.push(`<div class="muted small">Khớp profile: <strong>${VbeeAPI.escapeHtml(item.matched_profile_name)}</strong></div>`);
+        }
+
+        const showSubEmail = item.email && item.email.toLowerCase() !== (item.name || "").toLowerCase();
+        return `
+          <tr>
+            <td><input type="checkbox" class="import-row-cb" data-iidx="${item.index}" ${checked} ${disabled} /></td>
+            <td>
+              <div><strong>${VbeeAPI.escapeHtml(item.name || "—")}</strong></div>
+              ${showSubEmail ? `<div class="muted small">${VbeeAPI.escapeHtml(item.email)}</div>` : ""}
+              ${item.access_token_masked ? `<div class="muted small font-mono">${VbeeAPI.escapeHtml(item.access_token_masked)}</div>` : ""}
+            </td>
+            <td>${catBadge}</td>
+            <td>${accPill}</td>
+            <td>${refPill}</td>
+            <td><div class="import-warn-list">${notes.join("") || '<span class="muted small">Hợp lệ</span>'}</div></td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    tbody.querySelectorAll(".import-row-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const idx = Number(cb.dataset.iidx);
+        if (cb.checked) importState.selectedIndices.add(idx);
+        else importState.selectedIndices.delete(idx);
+        updateImportCommitButton();
+      });
+    });
+
+    updateImportCommitButton();
+  }
+
+  function initBulkImportModal() {
+    document.getElementById("btnBulkImport").addEventListener("click", openBulkImportModal);
+    document.getElementById("btnCloseImportModal").addEventListener("click", closeBulkImportModal);
+    document.getElementById("btnImportCancel").addEventListener("click", closeBulkImportModal);
+    document.getElementById("authImportBackdrop").addEventListener("click", (e) => {
+      if (e.target.id === "authImportBackdrop") closeBulkImportModal();
+    });
+    document.getElementById("btnImportBack").addEventListener("click", () => setImportStep("input"));
+
+    const fileInput = document.getElementById("importFileInput");
+    const dropzone = document.getElementById("importFileDrop");
+    const textarea = document.getElementById("importJsonTextarea");
+
+    function handleJsonFile(file) {
+      if (!file) return;
+      if (file.size > 2 * 1024 * 1024) {
+        Toast.error("File vượt quá giới hạn tối đa 2 MB.");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        textarea.value = String(reader.result || "");
+        document.getElementById("importFileMeta").textContent = `Đã nạp file: ${file.name} (${VbeeAPI.formatBytes(file.size)})`;
+        Toast.success(`Đã đọc file ${file.name}. Bấm "Kiểm tra & Xem trước" để đối chiếu.`);
+      };
+      reader.onerror = () => Toast.error("Không thể đọc file đã chọn.");
+      reader.readAsText(file, "utf-8");
+    }
+
+    document.getElementById("btnChooseImportFile").addEventListener("click", (e) => {
+      e.stopPropagation();
+      fileInput.click();
+    });
+    dropzone.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => handleJsonFile(fileInput.files?.[0]));
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("dragover");
+      handleJsonFile(e.dataTransfer?.files?.[0]);
+    });
+
+    document.getElementById("btnPasteImportJson").addEventListener("click", async () => {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (!txt || !txt.trim()) return Toast.info("Clipboard đang trống.");
+        textarea.value = txt.trim();
+        Toast.success("Đã dán JSON từ clipboard.");
+      } catch {
+        Toast.warning("Trình duyệt không cho đọc clipboard — hãy nhấn Ctrl+V trực tiếp vào ô.");
+      }
+    });
+
+    document.getElementById("importSelectAll").addEventListener("change", (e) => {
+      const checked = e.target.checked;
+      importState.previewItems.forEach((item) => {
+        if (!item.selectable) return;
+        if (checked) importState.selectedIndices.add(item.index);
+        else importState.selectedIndices.delete(item.index);
+      });
+      document.querySelectorAll(".import-row-cb").forEach((cb) => {
+        if (!cb.disabled) cb.checked = checked;
+      });
+      updateImportCommitButton();
+    });
+
+    document.getElementById("btnImportPreview").addEventListener("click", async (e) => {
+      const rawText = textarea.value.trim();
+      if (!rawText) return Toast.warning("Vui lòng chọn file .json hoặc dán nội dung JSON trước.");
+      if (new Blob([rawText]).size > 2 * 1024 * 1024) {
+        return Toast.error("Nội dung JSON vượt quá giới hạn tối đa 2 MB.");
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return Toast.error("Nội dung không phải JSON hợp lệ. Vui lòng kiểm tra lại.");
+      }
+
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await VbeeAPI.post("/api/auth/profiles/import/preview", { payload: parsed });
+        const data = res.data || {};
+        importState.rawPayload = parsed;
+        importState.previewItems = data.items || [];
+        importState.selectedIndices = new Set(
+          importState.previewItems.filter((x) => x.selectable && x.default_selected).map((x) => x.index)
+        );
+        renderImportPreviewTable(data.counts || {}, importState.previewItems);
+        setImportStep("preview");
+      } catch (err) {
+        Toast.error(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btnImportCommit").addEventListener("click", async (e) => {
+      const selected = Array.from(importState.selectedIndices).sort((a, b) => a - b);
+      if (!selected.length || !importState.rawPayload) return;
+
+      const conflictMode = document.getElementById("importConflictMode").value || "update_tokens_only";
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await VbeeAPI.post("/api/auth/profiles/import/commit", {
+          payload: importState.rawPayload,
+          conflict_mode: conflictMode,
+          selected_indices: selected,
+        });
+        const s = res.summary || {};
+        importState.affectedIds = res.affected_profile_ids || [];
+        importState.rawPayload = null;
+
+        document.getElementById("importResultSummary").innerHTML = `
+          <div><strong>Lưu dữ liệu hoàn tất (ghi atomic thành công)!</strong></div>
+          <div class="import-summary-bar">
+            <span class="badge badge-completed">Thêm mới: ${s.created || 0}</span>
+            <span class="badge badge-pending">Cập nhật: ${s.updated || 0}</span>
+            <span class="badge badge-paused">Bỏ qua: ${s.skipped || 0}</span>
+            <span class="badge badge-failed">Lỗi: ${s.errors || 0}</span>
+          </div>
+          <div class="muted small">Bạn có thể chạy kiểm tra kết nối hoặc đồng bộ hạn mức ngay cho ${importState.affectedIds.length} tài khoản vừa nạp.</div>
+        `;
+        document.getElementById("btnImportPostTest").disabled = importState.affectedIds.length === 0;
+        document.getElementById("btnImportPostSync").disabled = importState.affectedIds.length === 0;
+        setImportStep("result");
+        Toast.success(res.message);
+        refreshAuth();
+      } catch (err) {
+        Toast.error(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btnImportPostTest").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Đang kiểm tra...";
+      try {
+        const res = await VbeeAPI.post("/api/auth/profiles/test-all", { profile_ids: importState.affectedIds });
+        Toast.success(res.message);
+        refreshAuth();
+      } catch (err) {
+        Toast.error(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+
+    document.getElementById("btnImportPostSync").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Đang đồng bộ...";
+      try {
+        const res = await VbeeAPI.post("/api/auth/profiles/sync-quotas", { profile_ids: importState.affectedIds });
+        Toast.success(res.message);
+        refreshAuth();
+      } catch (err) {
+        Toast.error(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+  }
+
   function isProfileExpiring(p) {
     const now = Date.now();
     const accExp = computeExpMs(p.access_info, state.authFetchedAt);
@@ -1316,7 +1714,7 @@
     return (
       p.connection_state === "expiring_soon" ||
       p.connection_state === "needs_refresh" ||
-      (accRem !== null && accRem > 0 && accRem <= 600) ||
+      (accRem !== null && accRem > 0 && accRem <= 3600) ||
       (refRem !== null && refRem > 0 && refRem <= 86400 * 3)
     );
   }
@@ -1563,8 +1961,98 @@
 
       renderAuthTable();
       updateAllTokenCountdowns();
+      checkRefreshTokenAlerts(true);
     } catch {
       // ignore
+    }
+  }
+
+  const REFRESH_URGENT_SECONDS = 12 * 3600; // 12 hours
+
+  function checkRefreshTokenAlerts(showFloatingToast = true) {
+    const now = Date.now();
+    const urgent = [];
+    for (const p of state.authProfiles || []) {
+      const refExpMs = computeExpMs(p.refresh_info, state.authFetchedAt);
+      if (refExpMs === null) continue;
+      const remSec = Math.floor((refExpMs - now) / 1000);
+      if (remSec <= REFRESH_URGENT_SECONDS) {
+        urgent.push({ profile: p, refExpMs, remSec, expired: remSec <= 0 });
+      }
+    }
+
+    const bellBtn = document.getElementById("btnNotifBell");
+    const badge = document.getElementById("notifBellBadge");
+    const critCount = document.getElementById("notifCriticalCount");
+    const listEl = document.getElementById("notifList");
+    if (!bellBtn || !badge || !listEl) return;
+
+    bellBtn.classList.toggle("has-critical", urgent.length > 0);
+    badge.hidden = urgent.length === 0;
+    badge.textContent = String(urgent.length);
+    if (critCount) {
+      critCount.hidden = urgent.length === 0;
+      critCount.textContent = `${urgent.length} khẩn cấp`;
+    }
+
+    if (!urgent.length) {
+      listEl.innerHTML = `<div class="notif-empty">Không có cảnh báo nào — tất cả Refresh Token đều còn trên 12 giờ.</div>`;
+      return;
+    }
+
+    // Sort most urgent first
+    urgent.sort((a, b) => a.remSec - b.remSec);
+
+    listEl.innerHTML = urgent
+      .map(({ profile: p, refExpMs, remSec, expired }) => {
+        const tag = expired ? "ĐÃ HẾT HẠN" : "CÒN DƯỚI 12 GIỜ";
+        const email = p.email || p.access_info?.claims?.email || "";
+        const subEmail = email && email.toLowerCase() !== (p.name || "").toLowerCase() ? ` (${email})` : "";
+        return `
+          <div class="notif-item critical">
+            <div class="notif-item-top">
+              <span class="notif-item-tag">⚠ ${tag}</span>
+              <span class="token-pill err" data-exp-ms="${refExpMs}" data-exp-kind="refresh">${formatShortDuration(remSec)}</span>
+            </div>
+            <div class="notif-item-title">Refresh Token: ${VbeeAPI.escapeHtml(p.name)}${VbeeAPI.escapeHtml(subEmail)}</div>
+            <div class="notif-item-desc">${
+              expired
+                ? "Refresh Token đã hết hạn — hệ thống không thể tự gia hạn Access Token nữa. Hãy lấy token mới ngay!"
+                : "Refresh Token sắp hết hạn (dưới 12 tiếng). Hãy lấy cặp token mới để tránh gián đoạn tự động gia hạn!"
+            }</div>
+            <div class="notif-item-foot">
+              <span class="muted small">Ưu tiên cao</span>
+              <button type="button" class="btn btn-danger-outline btn-xs" data-notif-fix="${p.id}">Cập nhật ngay</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-notif-fix]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.getElementById("notifPanel").hidden = true;
+        switchView("auth");
+        const prof = (state.authProfiles || []).find((x) => x.id === btn.dataset.notifFix);
+        if (prof) openAuthDrawer("edit", prof);
+      });
+    });
+
+    // Floating prominent red toast for newly detected urgent profiles (deduplicated per session)
+    if (showFloatingToast) {
+      urgent.forEach(({ profile: p, remSec, expired }) => {
+        const key = `${p.id}:${expired ? "exp" : "soon"}`;
+        if (state.notifiedRefreshAlertIds.has(key)) return;
+        state.notifiedRefreshAlertIds.add(key);
+        const msg = expired
+          ? `Refresh Token của "${p.name}" ĐÃ HẾT HẠN! Vào Quản lý Token cập nhật ngay.`
+          : `Refresh Token của "${p.name}" chỉ còn ${formatShortDuration(remSec)} (dưới 12 giờ)! Hãy lấy token mới ngay.`;
+        Toast.show(msg, {
+          type: "error",
+          title: "⚠ KHẨN CẤP: Refresh Token sắp hết hạn",
+          duration: 9500,
+        });
+      });
     }
   }
 

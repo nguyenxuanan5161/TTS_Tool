@@ -122,7 +122,7 @@ class ConfigManager:
                 "retry_base_delay": 2.0,
             },
             "auth": {
-                "auto_refresh_margin_seconds": 600,
+                "auto_refresh_margin_seconds": 3600,
                 "max_401_retries": 1,
                 "default_refresh_payload": {},
                 "auto_switch_account": True,

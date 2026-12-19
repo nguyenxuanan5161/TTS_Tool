@@ -49,6 +49,8 @@ def create_app(base_dir: Optional[Path] = None, start_worker: bool = True) -> Fl
     db.seed_default_presets(config.get_voices_data().get("default_presets", []))
 
     auth = AuthTokenManager(tokens_path=config.data_dir / "tokens.json", config=config, logger=logger)
+    if start_worker:
+        auth.start_background_refresher(interval_seconds=300)
     vbee_client = VbeeClient(auth_manager=auth, config=config, logger=logger)
     queue_svc = TTSQueueService(
         db=db,

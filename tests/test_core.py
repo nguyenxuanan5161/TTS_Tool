@@ -105,8 +105,8 @@ class CoreTests(unittest.TestCase):
         cfg.update({"queue": {"initial_wait_seconds": 0, "poll_interval_seconds": 0.5, "delay_between_requests": 0}})
         logger = LoggerService(logs_dir=self.root / "logs")
         try:
-            old_jwt = _make_fake_jwt(3600)
-            new_jwt = _make_fake_jwt(7200)
+            old_jwt = _make_fake_jwt(7200)
+            new_jwt = _make_fake_jwt(14400)
             refresh_jwt = _make_fake_jwt(86400 * 30)
 
             mock_session = MagicMock()
@@ -500,6 +500,118 @@ class CoreTests(unittest.TestCase):
             self.assertIn('id="authQuickJson"', html)
             self.assertIn('id="btnTestAllTokens"', html)
             self.assertIn('id="btnRefreshAllTokens"', html)
+            self.assertIn('id="btnBulkImport"', html)
+            self.assertIn('id="authImportBackdrop"', html)
+            self.assertIn('id="drawerTokenPreview"', html)
+        finally:
+            app.extensions["vbee_services"]["logger"].close()
+
+    def test_bulk_import_all_acceptance_scenarios(self):
+        app = create_app(base_dir=self.root, start_worker=False)
+        client = app.test_client()
+        auth = app.extensions["vbee_services"]["auth"]
+        try:
+            auth.update_tokens(
+                name="existing_01",
+                access_token=_make_fake_jwt(3600, "existing01@example.com"),
+                refresh_token=_make_fake_jwt(86400 * 20, "existing01@example.com"),
+                quota_limit=3000,
+                quota_remaining=1234,
+                enabled=False,
+            )
+            for i in range(2, 14):
+                auth.create_profile(
+                    name=f"existing_{i:02d}",
+                    access_token=_make_fake_jwt(3600, f"existing{i:02d}@example.com"),
+                    refresh_token=_make_fake_jwt(86400 * 20, f"existing{i:02d}@example.com"),
+                    quota_limit=3000,
+                    quota_remaining=500 + i * 10,
+                    enabled=(i % 2 == 0),
+                )
+            self.assertEqual(len(auth.list_profiles()), 13)
+
+            raw_at_new1 = _make_fake_jwt(86400, "new01@example.com")
+            raw_rt_new1 = _make_fake_jwt(86400 * 30, "new01@example.com")
+            raw_at_dup1 = _make_fake_jwt(86400, "existing01@example.com")
+            raw_rt_dup1 = _make_fake_jwt(86400 * 30, "existing01@example.com")
+            raw_at_dup2 = _make_fake_jwt(86400, "existing02@example.com")
+            raw_rt_dup2 = _make_fake_jwt(86400 * 30, "existing02@example.com")
+            raw_at_no_rt = _make_fake_jwt(86400, "nort@example.com")
+            raw_at_expired = _make_fake_jwt(-600, "expired@example.com")
+            raw_at_mismatch = _make_fake_jwt(86400, "realjwt@example.com")
+
+            payload = {
+                "version": "1.0",
+                "exported_at": "2026-12-19T12:00:00Z",
+                "accounts": [
+                    {
+                        "name": "<script>alert(1)</script>New01",
+                        "email": "new01@example.com",
+                        "access_token": f"Bearer {raw_at_new1}",
+                        "refresh_token": f"aivoice_refresh_token={raw_rt_new1}; Path=/",
+                        "password": "SUPER_SECRET_PASSWORD_999",
+                    },
+                    {
+                        "name": "should_not_overwrite_name",
+                        "email": "existing01@example.com",
+                        "access_token": raw_at_dup1,
+                        "refresh_token": raw_rt_dup1,
+                        "quota_limit": 9999,
+                        "quota_remaining": 9999,
+                        "enabled": True,
+                    },
+                    {
+                        "email": "existing02@example.com",
+                        "access_token": raw_at_dup2,
+                        "refresh_token": raw_rt_dup2,
+                    },
+                    {"email": "broken@example.com"},
+                    {"email": "nort@example.com", "access_token": raw_at_no_rt},
+                    {"email": "expired@example.com", "access_token": raw_at_expired, "refresh_token": raw_rt_new1},
+                    {"email": "badjwt@example.com", "access_token": "not_a_valid_jwt_string", "refresh_token": raw_rt_new1},
+                    {"email": "declared_other@example.com", "access_token": raw_at_mismatch, "refresh_token": raw_rt_new1},
+                ],
+            }
+
+            prev_res = client.post("/api/auth/profiles/import/preview", json={"payload": payload})
+            self.assertEqual(prev_res.status_code, 200)
+            prev_text = prev_res.get_data(as_text=True)
+            self.assertNotIn(raw_at_new1, prev_text)
+            self.assertNotIn(raw_rt_new1, prev_text)
+            self.assertNotIn("SUPER_SECRET_PASSWORD_999", prev_text)
+
+            prev = prev_res.get_json()["data"]
+            items = prev["items"]
+            self.assertEqual(prev["counts"]["create"], 1)
+            self.assertEqual(prev["counts"]["update"], 2)
+            self.assertEqual(prev["counts"]["error"], 1)
+            self.assertEqual(prev["counts"]["warning"], 4)
+            self.assertEqual(len(auth.list_profiles()), 13)
+
+            selected = [it["index"] for it in items if it["selectable"] and it["default_selected"]]
+            commit_res = client.post(
+                "/api/auth/profiles/import/commit",
+                json={"payload": payload, "conflict_mode": "update_tokens_only", "selected_indices": selected},
+            )
+            self.assertEqual(commit_res.status_code, 200)
+            cdata = commit_res.get_json()
+            self.assertEqual(cdata["summary"]["created"], 3)
+            self.assertEqual(cdata["summary"]["updated"], 2)
+            self.assertEqual(cdata["summary"]["errors"], 1)
+            self.assertEqual(cdata["summary"]["skipped"], 2)
+
+            all_profs = auth.list_profiles()
+            self.assertEqual(len(all_profs), 16)
+            p_ex1 = next(p for p in all_profs if p["name"] == "existing_01")
+            self.assertEqual(p_ex1["quota_remaining"], 1234)
+            self.assertFalse(p_ex1["enabled"])
+
+            tokens_raw_disk = (self.root / "data" / "tokens.json").read_text(encoding="utf-8")
+            self.assertNotIn("SUPER_SECRET_PASSWORD_999", tokens_raw_disk)
+            log_text = (self.root / "logs" / "app.log").read_text(encoding="utf-8")
+            self.assertNotIn("SUPER_SECRET_PASSWORD_999", log_text)
+            self.assertNotIn(raw_at_new1, log_text)
+            self.assertNotIn(raw_rt_new1, log_text)
         finally:
             app.extensions["vbee_services"]["logger"].close()
 

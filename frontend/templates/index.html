@@ -88,6 +88,21 @@
             <strong id="headerCharsToday">0</strong>
             <span class="muted">ký tự</span>
           </div>
+          <div class="notif-bell-wrap" id="notifBellWrap">
+            <button class="btn btn-secondary btn-sm notif-bell-btn" id="btnNotifBell" title="Thông báo hệ thống &amp; cảnh báo Refresh Token">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span class="notif-bell-badge" id="notifBellBadge" hidden>0</span>
+            </button>
+            <div class="notif-panel" id="notifPanel" hidden role="region" aria-label="Thông báo quan trọng">
+              <div class="notif-panel-head">
+                <strong>🔔 Thông báo quan trọng</strong>
+                <span class="badge badge-failed" id="notifCriticalCount" hidden>0 khẩn cấp</span>
+              </div>
+              <div class="notif-panel-body" id="notifList">
+                <div class="notif-empty">Không có cảnh báo nào.</div>
+              </div>
+            </div>
+          </div>
           <button class="btn btn-secondary btn-sm" id="btnToggleConsole" title="Đóng/mở ngăn Console">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             <span>Console</span>
@@ -350,7 +365,7 @@
           <div class="view-header">
             <div>
               <h1>Quản lý Xác thực &amp; Token (Keycloak)</h1>
-              <p class="subtitle">Quản lý tập trung nhiều profile tài khoản, tự động gia hạn JWT trước 10 phút / 401 và phân bổ Best-Fit.</p>
+              <p class="subtitle">Quản lý tập trung nhiều profile tài khoản, tự động gia hạn JWT trước 1 giờ / 401 và phân bổ Best-Fit.</p>
             </div>
             <div class="header-actions">
               <button class="btn btn-secondary btn-sm" id="btnTestAllTokens" title="Kiểm tra kết nối Vbee API cho tất cả tài khoản">Kiểm tra kết nối tất cả</button>
@@ -399,6 +414,7 @@
               </div>
               <div class="header-actions">
                 <button class="btn btn-secondary btn-sm" id="btnResetAllQuotas" title="Lấy hạn mức thực tế từ Vbee API (/api/v1/me) cho tất cả tài khoản">↻ Đồng bộ hạn mức</button>
+                <button class="btn btn-secondary btn-sm" id="btnBulkImport" title="Nhập hàng loạt nhiều tài khoản từ file .json hoặc dán JSON">📥 Nhập hàng loạt</button>
                 <button class="btn btn-primary btn-sm" id="btnNewProfile">+ Thêm Profile</button>
               </div>
             </div>
@@ -777,10 +793,10 @@
       <div class="drawer-body">
         <div class="quick-json-box mb-12">
           <div class="label-row mb-4">
-            <label for="authQuickJson"><strong>Dán nhanh JSON</strong> (từ phản hồi <code>refresh-token</code>)</label>
+            <label for="authQuickJson"><strong>Dán nhanh gói JSON</strong> (1 tài khoản từ tool local hoặc phản hồi <code>refresh-token</code>)</label>
             <button type="button" class="btn btn-secondary btn-xs" id="btnParseQuickJson">Tách token</button>
           </div>
-          <textarea id="authQuickJson" class="textarea font-mono" rows="2" placeholder='Dán JSON {"status":1,"result":{"access_token":"...","refresh_token":"..."}} để tự điền...'></textarea>
+          <textarea id="authQuickJson" class="textarea font-mono" rows="2" placeholder='Dán JSON {"email":"...","access_token":"...","refresh_token":"..."} hoặc phản hồi refresh-token...'></textarea>
         </div>
 
         <div class="form-group">
@@ -820,6 +836,8 @@
           <textarea id="authRefreshToken" class="textarea font-mono" rows="3" placeholder="Để trống nếu giữ nguyên refresh_token hiện tại..."></textarea>
         </div>
 
+        <div class="drawer-token-preview mb-12" id="drawerTokenPreview" hidden></div>
+
         <div class="form-group">
           <label for="authRefreshPayload">Refresh Payload JSON (tab Payload của <code>refresh-token</code>)</label>
           <textarea id="authRefreshPayload" class="textarea font-mono" rows="2" placeholder='{}'></textarea>
@@ -827,13 +845,99 @@
       </div>
 
       <div class="drawer-footer">
-        <span class="muted small">Tự làm mới khi &lt; 10 phút hoặc 401.</span>
+        <span class="muted small">Tự làm mới khi &lt; 1 giờ hoặc 401.</span>
         <div class="header-actions">
           <button type="button" class="btn btn-secondary btn-sm" id="btnCancelAuthDrawer">Hủy</button>
           <button type="button" class="btn btn-primary btn-sm" id="btnSaveTokens">Lưu Token</button>
         </div>
       </div>
     </aside>
+  </div>
+
+  <!-- Custom Modal: Bulk Import Tokens (Preview -> Atomic Merge Commit -> Post-Check) -->
+  <div class="modal-backdrop" id="authImportBackdrop" hidden role="dialog" aria-modal="true" aria-labelledby="authImportTitle">
+    <div class="modal-card import-modal-card" id="authImportModal">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="authImportTitle">Nhập dữ liệu tài khoản hàng loạt</h3>
+          <p class="muted small" style="margin:2px 0 0">Kiểm tra &amp; xem trước trước khi lưu atomic vào <code>data/tokens.json</code> (tối đa 2 MB / 100 tài khoản).</p>
+        </div>
+        <button class="icon-btn" id="btnCloseImportModal" aria-label="Đóng">✕</button>
+      </div>
+
+      <div class="modal-body import-modal-body">
+        <!-- Step 1: Input -->
+        <div id="importStepInput">
+          <div class="import-dropzone mb-12" id="importFileDrop" tabindex="0">
+            <input type="file" id="importFileInput" accept=".json,application/json" hidden />
+            <div>
+              <strong>Kéo thả file <code>.json</code> vào đây hoặc bấm để chọn file</strong>
+              <div class="muted small" id="importFileMeta">Hỗ trợ gói JSON xuất từ công cụ local (tối đa 2 MB, không lưu mật khẩu).</div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnChooseImportFile">Chọn file .json</button>
+          </div>
+
+          <div class="form-group">
+            <div class="label-row mb-4">
+              <label for="importJsonTextarea"><strong>Hoặc dán trực tiếp khối JSON</strong></label>
+              <button type="button" class="btn btn-secondary btn-xs" id="btnPasteImportJson">📋 Dán từ clipboard</button>
+            </div>
+            <textarea id="importJsonTextarea" class="textarea font-mono" rows="7" placeholder='{"version":"1.0","accounts":[{"email":"user@gmail.com","access_token":"...","refresh_token":"..."}]}'></textarea>
+          </div>
+        </div>
+
+        <!-- Step 2: Preview -->
+        <div id="importStepPreview" hidden>
+          <div class="import-summary-bar mb-12" id="importPreviewCounts"></div>
+
+          <div class="import-mode-row mb-12">
+            <label for="importConflictMode"><strong>Xử lý khi trùng profile đang có:</strong></label>
+            <select id="importConflictMode" class="input-select input-sm">
+              <option value="update_tokens_only" selected>Chỉ cập nhật token (mặc định — giữ nguyên hạn mức &amp; Best-Fit)</option>
+              <option value="skip_existing">Bỏ qua tài khoản đã tồn tại (chỉ thêm mới)</option>
+              <option value="update_all">Cập nhật cả thông tin phụ (tên / hạn mức nếu có trong gói)</option>
+            </select>
+          </div>
+
+          <div class="table-wrap import-preview-wrap">
+            <table class="data-table auth-table" id="importPreviewTable">
+              <thead>
+                <tr>
+                  <th style="width:34px"><input type="checkbox" id="importSelectAll" aria-label="Chọn tất cả dòng hợp lệ" /></th>
+                  <th>Tài khoản / Profile</th>
+                  <th style="width:128px">Phân loại</th>
+                  <th style="width:120px">Access Token</th>
+                  <th style="width:120px">Refresh Token</th>
+                  <th>Ghi chú / Cảnh báo</th>
+                </tr>
+              </thead>
+              <tbody id="importPreviewTbody"></tbody>
+            </table>
+          </div>
+          <p class="muted small mt-8">Các tài khoản đang có sẵn nhưng không nằm trong gói nạp sẽ được <strong>giữ nguyên 100%</strong>. Toàn bộ token hiển thị đều đã được che.</p>
+        </div>
+
+        <!-- Step 3: Result -->
+        <div id="importStepResult" hidden>
+          <div class="import-result-box mb-12" id="importResultSummary"></div>
+          <div class="import-post-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnImportPostTest">⚡ Kiểm tra kết nối các tài khoản vừa nạp</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnImportPostSync">↻ Đồng bộ hạn mức</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer import-modal-footer">
+        <div id="importFooterLeft">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnImportBack" hidden>← Quay lại</button>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnImportCancel">Hủy</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnImportPreview">Kiểm tra &amp; Xem trước</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnImportCommit" hidden>Xác nhận lưu</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Custom Modal Root (Zero browser alert/confirm/prompt) -->

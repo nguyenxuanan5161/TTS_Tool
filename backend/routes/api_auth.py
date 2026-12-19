@@ -59,7 +59,9 @@ def reset_all_quotas():
 
 @bp.post("/profiles/sync-quotas")
 def sync_all_quotas():
-    res = _auth().sync_all_quotas_from_api()
+    body = request.get_json(silent=True) or {}
+    profile_ids = body.get("profile_ids")
+    res = _auth().sync_all_quotas_from_api(profile_ids=profile_ids if isinstance(profile_ids, list) else None)
     synced = res["synced"]
     failed = res["failed"]
     msg = f"Đã đồng bộ hạn mức từ Vbee API cho {synced} tài khoản"
@@ -144,7 +146,9 @@ def refresh_token():
 
 @bp.post("/profiles/test-all")
 def test_all_profiles():
-    res = _auth().test_all_connections()
+    body = request.get_json(silent=True) or {}
+    profile_ids = body.get("profile_ids")
+    res = _auth().test_all_connections(profile_ids=profile_ids if isinstance(profile_ids, list) else None)
     msg = f"Kiểm tra kết nối hoàn tất: {res['succeeded']} thành công, {res['failed']} lỗi"
     if res["skipped"]:
         msg += f", {res['skipped']} bỏ qua"
@@ -176,3 +180,35 @@ def bulk_delete_profiles():
     ids = body.get("profile_ids") or []
     deleted = _auth().bulk_delete_profiles(ids)
     return jsonify({"ok": True, "message": f"Đã xóa {deleted} tài khoản", "deleted": deleted, "quota_summary": _auth().get_quota_summary()})
+
+
+@bp.post("/profiles/import/preview")
+def import_profiles_preview():
+    raw_len = request.content_length or 0
+    if raw_len > 2 * 1024 * 1024:
+        return jsonify({"ok": False, "error": "File/dữ liệu nhập vượt quá giới hạn 2 MB."}), 400
+    body = request.get_json(silent=True)
+    if body is None:
+        return jsonify({"ok": False, "error": "Dữ liệu gửi lên không phải JSON hợp lệ."}), 400
+    payload = body.get("payload") if isinstance(body, dict) and "payload" in body else body
+    data = _auth().preview_import_tokens(payload)
+    return jsonify({"ok": True, "data": data})
+
+
+@bp.post("/profiles/import/commit")
+def import_profiles_commit():
+    raw_len = request.content_length or 0
+    if raw_len > 2 * 1024 * 1024:
+        return jsonify({"ok": False, "error": "File/dữ liệu nhập vượt quá giới hạn 2 MB."}), 400
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"ok": False, "error": "Dữ liệu gửi lên không phải JSON hợp lệ."}), 400
+    payload = body.get("payload") if "payload" in body else body
+    conflict_mode = str(body.get("conflict_mode") or "update_tokens_only")
+    selected_indices = body.get("selected_indices")
+    res = _auth().commit_import_tokens(
+        raw_payload=payload,
+        conflict_mode=conflict_mode,
+        selected_indices=selected_indices if isinstance(selected_indices, list) else None,
+    )
+    return jsonify(res)

@@ -20,6 +20,8 @@ from backend.utils.security import (
 REFRESH_URL = "https://accounts.vbee.vn/api/v1/auth/refresh-token"
 TEST_API_URL = "https://vbee.vn/api/v1/requests?type=STUDIO,DUBBING&limit=1"
 ME_API_URL = "https://vbee.vn/api/v1/me"
+MAX_IMPORT_ITEMS = 100
+MAX_IMPORT_BYTES = 2 * 1024 * 1024  # 2 MB
 
 VBEE_BASE_HEADERS = {
     "Accept": "application/json, text/plain, */*",
@@ -64,6 +66,8 @@ class AuthTokenManager:
         self._session = http_session or requests.Session()
         self._state_lock = threading.RLock()
         self._refresh_lock = threading.Lock()
+        self._bg_stop_event = threading.Event()
+        self._bg_thread: Optional[threading.Thread] = None
         self._store: Dict[str, Any] = {}
         self._load()
 
@@ -147,9 +151,11 @@ class AuthTokenManager:
         return self._store["profiles"][0]
 
     def _compute_connection_state(self, p: Dict[str, Any], acc_info: Dict[str, Any], ref_info: Dict[str, Any]) -> tuple[str, str]:
-        margin = int(self.config.get("auth", "auto_refresh_margin_seconds", 600))
+        margin = int(self.config.get("auth", "auto_refresh_margin_seconds", 3600))
         if not p.get("access_token") and not p.get("refresh_token"):
             return "unconfigured", "Chưa cấu hình token"
+        if p.get("access_token") and not acc_info.get("is_jwt"):
+            return "error", "Access token không đúng định dạng JWT"
         if acc_info["status"] == "expired":
             if p.get("refresh_token") and ref_info["status"] != "expired":
                 return "needs_refresh", "Access token hết hạn (có thể tự gia hạn)"
@@ -589,19 +595,21 @@ class AuthTokenManager:
         )
         return {"ok": False, "profile_id": pid, "profile_name": name, "error": last_error}
 
-    def sync_all_quotas_from_api(self) -> Dict[str, Any]:
-        """Sync real remaining quota from https://vbee.vn/api/v1/me for all configured profiles."""
+    def sync_all_quotas_from_api(self, profile_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Sync real remaining quota from https://vbee.vn/api/v1/me for all (or selected) profiles."""
+        filter_set = {str(x).strip() for x in profile_ids if str(x).strip()} if profile_ids else None
         with self._state_lock:
-            profile_ids = [
+            target_profiles = [
                 (p["id"], p["name"], bool(p.get("access_token") or p.get("refresh_token")))
                 for p in self._store["profiles"]
+                if filter_set is None or p["id"] in filter_set
             ]
 
         synced = 0
         failed = 0
         skipped = 0
         results: List[Dict[str, Any]] = []
-        for pid, name, has_token in profile_ids:
+        for pid, name, has_token in target_profiles:
             if not has_token:
                 skipped += 1
                 results.append({"ok": False, "skipped": True, "profile_id": pid, "profile_name": name, "error": "Chưa có token"})
@@ -617,16 +625,18 @@ class AuthTokenManager:
             "synced": synced,
             "failed": failed,
             "skipped": skipped,
-            "total": len(profile_ids),
+            "total": len(target_profiles),
             "results": results,
         }
 
-    def test_all_connections(self) -> Dict[str, Any]:
-        """Test connection for all configured profiles and log progress."""
+    def test_all_connections(self, profile_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Test connection for all (or selected) configured profiles and log progress."""
+        filter_set = {str(x).strip() for x in profile_ids if str(x).strip()} if profile_ids else None
         with self._state_lock:
             profiles = [
                 (p["id"], p["name"], bool(p.get("access_token")))
                 for p in self._store["profiles"]
+                if filter_set is None or p["id"] in filter_set
             ]
 
         self.logger.log_auth_event(
@@ -804,7 +814,7 @@ class AuthTokenManager:
             p = self._find_profile_unlocked(profile_id)
             acc_info = get_jwt_expiry_info(p.get("access_token"))
             ref_info = get_jwt_expiry_info(p.get("refresh_token"))
-            margin = int(self.config.get("auth", "auto_refresh_margin_seconds", 600))
+            margin = int(self.config.get("auth", "auto_refresh_margin_seconds", 3600))
 
             if not p.get("access_token") and not p.get("refresh_token"):
                 conn_state = "unconfigured"
@@ -848,6 +858,72 @@ class AuthTokenManager:
                 "last_test_ok": p.get("last_test_ok"),
             }
 
+    def start_background_refresher(self, interval_seconds: int = 300) -> None:
+        """Start a lightweight daemon thread that proactively refreshes tokens <= 1h before expiry."""
+        if self._bg_thread is not None and self._bg_thread.is_alive():
+            return
+        self._bg_stop_event.clear()
+
+        def _loop() -> None:
+            # Wait briefly after boot so server startup completes cleanly
+            if self._bg_stop_event.wait(15):
+                return
+            while not self._bg_stop_event.is_set():
+                try:
+                    self.refresh_expiring_profiles()
+                except Exception:
+                    pass
+                self._bg_stop_event.wait(max(30, int(interval_seconds)))
+
+        self._bg_thread = threading.Thread(target=_loop, name="vbee-token-refresher", daemon=True)
+        self._bg_thread.start()
+
+    def stop_background_refresher(self) -> None:
+        self._bg_stop_event.set()
+
+    def refresh_expiring_profiles(self) -> Dict[str, int]:
+        """Proactively refresh all enabled profiles whose access_token is within the auto-refresh margin (default 1h)."""
+        margin = int(self.config.get("auth", "auto_refresh_margin_seconds", 3600))
+        candidates: List[tuple[str, str, str]] = []
+        with self._state_lock:
+            for p in self._store["profiles"]:
+                self._ensure_profile_quota_fields(p)
+                if not p.get("enabled", True):
+                    continue
+                ref_tok = p.get("refresh_token", "")
+                if not ref_tok:
+                    continue
+                ref_info = get_jwt_expiry_info(ref_tok)
+                if ref_info.get("is_jwt") and ref_info.get("expired"):
+                    continue
+                acc_tok = p.get("access_token", "")
+                acc_info = get_jwt_expiry_info(acc_tok)
+                rem = acc_info.get("remaining_seconds")
+                if not acc_tok or acc_info.get("expired") or (rem is not None and rem <= margin):
+                    candidates.append((p["id"], p["name"], acc_tok))
+
+        refreshed = 0
+        failed = 0
+        for pid, name, prev_tok in candidates:
+            try:
+                self.logger.log_auth_event(
+                    "bg_proactive_refresh",
+                    "INFO",
+                    f"Tự động gia hạn ngầm cho '{name}' (access_token còn <= {margin // 60} phút hoặc đã hết hạn)",
+                    profile_id=pid,
+                )
+                self.refresh_access_token(profile_id=pid, previous_token=prev_tok)
+                refreshed += 1
+            except Exception as exc:
+                failed += 1
+                self.logger.log_auth_event(
+                    "bg_proactive_refresh_failed",
+                    "WARNING",
+                    f"Gia hạn ngầm thất bại cho '{name}': {exc}",
+                    profile_id=pid,
+                )
+        return {"checked": len(candidates), "refreshed": refreshed, "failed": failed}
+
     def get_access_token(self, auto_refresh: bool = True, profile_id: Optional[str] = None) -> str:
         """
         Return a valid raw access_token (without 'Bearer ' prefix).
@@ -860,7 +936,7 @@ class AuthTokenManager:
             refresh_tok = p.get("refresh_token", "")
 
         acc_info = get_jwt_expiry_info(token)
-        margin = int(self.config.get("auth", "auto_refresh_margin_seconds", 600))
+        margin = int(self.config.get("auth", "auto_refresh_margin_seconds", 3600))
         needs_refresh = (
             not token
             or acc_info["expired"]
@@ -1074,3 +1150,362 @@ class AuthTokenManager:
             )
             self.logger.log_auth_event("test_error", "ERROR", msg, profile_id=pid)
             return {"ok": False, "status_code": None, "message": msg}
+
+    # --- Safe Bulk Import (Preview + Atomic Merge Commit) ---
+
+    @staticmethod
+    def _extract_import_entries(raw_payload: Any) -> List[Any]:
+        """Accept exchange package, array, or single refresh-token/account object."""
+        if isinstance(raw_payload, str):
+            raw_text = raw_payload.strip()
+            if len(raw_text.encode("utf-8")) > MAX_IMPORT_BYTES:
+                raise ValueError("Dữ liệu nhập vượt quá giới hạn 2 MB.")
+            try:
+                raw_payload = json.loads(raw_text)
+            except Exception as exc:
+                raise ValueError(f"Nội dung JSON không hợp lệ: {exc}") from exc
+
+        entries: List[Any]
+        if isinstance(raw_payload, list):
+            entries = raw_payload
+        elif isinstance(raw_payload, dict):
+            list_key = None
+            for k in ("accounts", "profiles", "items", "tokens", "data"):
+                if isinstance(raw_payload.get(k), list):
+                    list_key = k
+                    break
+            if list_key is not None:
+                entries = raw_payload[list_key]
+            elif isinstance(raw_payload.get("result"), dict) and (
+                raw_payload["result"].get("access_token")
+                or raw_payload["result"].get("accessToken")
+                or raw_payload["result"].get("refresh_token")
+                or raw_payload["result"].get("refreshToken")
+            ):
+                entries = [raw_payload["result"]]
+            elif any(
+                k in raw_payload
+                for k in ("access_token", "accessToken", "refresh_token", "refreshToken", "email", "name", "label")
+            ):
+                entries = [raw_payload]
+            else:
+                raise ValueError("Không tìm thấy danh sách tài khoản (accounts) hoặc thông tin token hợp lệ trong JSON.")
+        else:
+            raise ValueError("Gói dữ liệu nhập phải là JSON object hoặc JSON array.")
+
+        if not entries:
+            raise ValueError("Danh sách tài khoản trong gói dữ liệu đang trống.")
+        if len(entries) > MAX_IMPORT_ITEMS:
+            raise ValueError(f"Mỗi lần nhập chỉ hỗ trợ tối đa {MAX_IMPORT_ITEMS} tài khoản (hiện có {len(entries)}).")
+        return entries
+
+    def _build_existing_lookup_unlocked(self) -> tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        by_email: Dict[str, Dict[str, Any]] = {}
+        by_name: Dict[str, Dict[str, Any]] = {}
+        for p in self._store["profiles"]:
+            acc_info = get_jwt_expiry_info(p.get("access_token"))
+            claims = acc_info.get("claims") or {}
+            em = str(p.get("email") or claims.get("email") or claims.get("username") or "").strip().lower()
+            if em and "@" in em and em not in by_email:
+                by_email[em] = p
+            nm = str(p.get("name") or "").strip().lower()
+            if nm and nm not in by_name:
+                by_name[nm] = p
+        return by_email, by_name
+
+    def _analyze_import_item(
+        self,
+        index: int,
+        raw_item: Any,
+        by_email: Dict[str, Dict[str, Any]],
+        by_name: Dict[str, Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        if not isinstance(raw_item, dict):
+            return {
+                "index": index,
+                "category": "error",
+                "action": "skip",
+                "selectable": False,
+                "default_selected": False,
+                "error": "Mục dữ liệu không phải đối tượng JSON hợp lệ",
+                "warnings": [],
+                "warning_codes": [],
+                "name": f"Mục #{index + 1}",
+                "email": "",
+                "declared_email": "",
+                "jwt_email": "",
+                "access_token_masked": "",
+                "refresh_token_masked": "",
+                "access_info": get_jwt_expiry_info(""),
+                "refresh_info": get_jwt_expiry_info(""),
+                "matched_profile_id": None,
+                "matched_profile_name": None,
+                "_sanitized": None,
+            }
+
+        src = raw_item.get("result") if isinstance(raw_item.get("result"), dict) else raw_item
+        raw_access = src.get("access_token") or src.get("accessToken") or ""
+        raw_refresh = src.get("refresh_token") or src.get("refreshToken") or ""
+        access_tok = normalize_raw_token(str(raw_access)) if raw_access is not None else ""
+        refresh_tok = normalize_raw_token(str(raw_refresh)) if raw_refresh is not None else ""
+
+        declared_email = str(src.get("email") or raw_item.get("email") or "").strip().lower()
+        raw_name = str(
+            src.get("name")
+            or src.get("label")
+            or src.get("profile_name")
+            or raw_item.get("name")
+            or raw_item.get("label")
+            or ""
+        ).strip()
+        refresh_payload = src.get("refresh_payload") or src.get("refreshPayload")
+        if not isinstance(refresh_payload, dict):
+            refresh_payload = None
+
+        quota_limit = src.get("quota_limit")
+        quota_remaining = src.get("quota_remaining")
+        enabled_val = src.get("enabled")
+
+        if not access_tok and not refresh_tok:
+            return {
+                "index": index,
+                "category": "error",
+                "action": "skip",
+                "selectable": False,
+                "default_selected": False,
+                "error": "Thiếu cả access_token và refresh_token",
+                "warnings": [],
+                "warning_codes": [],
+                "name": raw_name or declared_email or f"Mục #{index + 1}",
+                "email": declared_email,
+                "declared_email": declared_email,
+                "jwt_email": "",
+                "access_token_masked": "",
+                "refresh_token_masked": "",
+                "access_info": get_jwt_expiry_info(""),
+                "refresh_info": get_jwt_expiry_info(""),
+                "matched_profile_id": None,
+                "matched_profile_name": None,
+                "_sanitized": None,
+            }
+
+        acc_info = get_jwt_expiry_info(access_tok)
+        ref_info = get_jwt_expiry_info(refresh_tok)
+        acc_claims = acc_info.get("claims") or {}
+        ref_claims = ref_info.get("claims") or {}
+        jwt_email = str(
+            acc_claims.get("email")
+            or acc_claims.get("username")
+            or ref_claims.get("email")
+            or ref_claims.get("username")
+            or ""
+        ).strip().lower()
+
+        warnings: List[str] = []
+        warning_codes: List[str] = []
+        default_selected = True
+
+        if access_tok and not acc_info.get("is_jwt"):
+            warning_codes.append("invalid_jwt")
+            warnings.append("Access Token không đúng định dạng JWT")
+            default_selected = False
+        elif access_tok and acc_info.get("expired"):
+            warning_codes.append("access_expired")
+            warnings.append("Access Token đã hết hạn")
+
+        if not refresh_tok:
+            warning_codes.append("missing_refresh_token")
+            warnings.append("Thiếu Refresh Token (không thể tự gia hạn)")
+        elif ref_info.get("is_jwt") and ref_info.get("expired"):
+            warning_codes.append("refresh_expired")
+            warnings.append("Refresh Token đã hết hạn")
+
+        if declared_email and jwt_email and declared_email != jwt_email:
+            warning_codes.append("email_mismatch")
+            warnings.append(f"Lệch email (khai báo: {declared_email}, JWT: {jwt_email})")
+            default_selected = False
+
+        effective_email = jwt_email or declared_email
+        suggested_name = raw_name or (
+            effective_email.split("@")[0] if "@" in effective_email else (effective_email or f"Profile {index + 1}")
+        )
+
+        matched = None
+        if effective_email and effective_email in by_email:
+            matched = by_email[effective_email]
+        elif suggested_name.strip().lower() in by_name:
+            matched = by_name[suggested_name.strip().lower()]
+
+        action = "update" if matched else "create"
+        category = "warning" if warning_codes else action
+
+        sanitized = {
+            "name": suggested_name,
+            "has_explicit_name": bool(raw_name),
+            "email": effective_email,
+            "access_token": access_tok,
+            "refresh_token": refresh_tok,
+            "refresh_payload": refresh_payload,
+            "quota_limit": int(quota_limit) if isinstance(quota_limit, (int, float)) else None,
+            "quota_remaining": int(quota_remaining) if isinstance(quota_remaining, (int, float)) else None,
+            "enabled": bool(enabled_val) if isinstance(enabled_val, bool) else None,
+        }
+
+        return {
+            "index": index,
+            "category": category,
+            "action": action,
+            "selectable": True,
+            "default_selected": default_selected,
+            "error": "",
+            "warnings": warnings,
+            "warning_codes": warning_codes,
+            "name": suggested_name,
+            "email": effective_email,
+            "declared_email": declared_email,
+            "jwt_email": jwt_email,
+            "access_token_masked": mask_token(access_tok),
+            "refresh_token_masked": mask_token(refresh_tok),
+            "access_info": acc_info,
+            "refresh_info": ref_info,
+            "matched_profile_id": matched["id"] if matched else None,
+            "matched_profile_name": matched["name"] if matched else None,
+            "_sanitized": sanitized,
+        }
+
+    def preview_import_tokens(self, raw_payload: Any) -> Dict[str, Any]:
+        entries = self._extract_import_entries(raw_payload)
+        with self._state_lock:
+            by_email, by_name = self._build_existing_lookup_unlocked()
+            analyzed = [self._analyze_import_item(i, item, by_email, by_name) for i, item in enumerate(entries)]
+
+        counts = {"total": len(analyzed), "create": 0, "update": 0, "warning": 0, "error": 0}
+        public_items = []
+        for row in analyzed:
+            counts[row["category"]] += 1
+            pub = {k: v for k, v in row.items() if k != "_sanitized"}
+            public_items.append(pub)
+
+        return {"counts": counts, "items": public_items}
+
+    def commit_import_tokens(
+        self,
+        raw_payload: Any,
+        conflict_mode: str = "update_tokens_only",
+        selected_indices: Optional[List[int]] = None,
+    ) -> Dict[str, Any]:
+        valid_modes = {"update_tokens_only", "skip_existing", "update_all"}
+        mode = conflict_mode if conflict_mode in valid_modes else "update_tokens_only"
+        entries = self._extract_import_entries(raw_payload)
+        selected_set = {int(i) for i in selected_indices} if selected_indices is not None else None
+
+        created = 0
+        updated = 0
+        skipped = 0
+        errors = 0
+        affected_ids: List[str] = []
+        affected_labels: List[str] = []
+
+        with self._state_lock:
+            by_email, by_name = self._build_existing_lookup_unlocked()
+            now = _now_str()
+            default_q = self._default_quota()
+
+            for i, raw_item in enumerate(entries):
+                row = self._analyze_import_item(i, raw_item, by_email, by_name)
+                if not row["selectable"] or row["_sanitized"] is None:
+                    errors += 1
+                    continue
+                if selected_set is not None and i not in selected_set:
+                    skipped += 1
+                    continue
+                if selected_set is None and not row["default_selected"]:
+                    skipped += 1
+                    continue
+
+                san = row["_sanitized"]
+                matched_id = row["matched_profile_id"]
+
+                if matched_id:
+                    if mode == "skip_existing":
+                        skipped += 1
+                        continue
+                    prof = next((p for p in self._store["profiles"] if p["id"] == matched_id), None)
+                    if not prof:
+                        skipped += 1
+                        continue
+                    self._ensure_profile_quota_fields(prof)
+                    if san["access_token"]:
+                        prof["access_token"] = san["access_token"]
+                    if san["refresh_token"]:
+                        prof["refresh_token"] = san["refresh_token"]
+                    if san["refresh_payload"]:
+                        prof["refresh_payload"] = san["refresh_payload"]
+                    if san["email"] and not prof.get("email"):
+                        prof["email"] = san["email"]
+                    if mode == "update_all":
+                        if san["has_explicit_name"] and san["name"]:
+                            prof["name"] = san["name"]
+                        if san["quota_limit"] is not None:
+                            prof["quota_limit"] = max(0, san["quota_limit"])
+                        if san["quota_remaining"] is not None:
+                            prof["quota_remaining"] = max(0, san["quota_remaining"])
+                            prof["quota_exhausted"] = prof["quota_remaining"] <= 0
+                        if san["enabled"] is not None:
+                            prof["enabled"] = san["enabled"]
+                    prof["updated_at"] = now
+                    prof["last_test_ok"] = None
+                    updated += 1
+                    affected_ids.append(prof["id"])
+                    affected_labels.append(f"{prof['name']} ({mask_token(prof.get('access_token'))})")
+                else:
+                    q_limit = max(0, san["quota_limit"] if san["quota_limit"] is not None else default_q)
+                    q_rem = max(0, san["quota_remaining"] if san["quota_remaining"] is not None else q_limit)
+                    new_prof = {
+                        "id": f"prof_{uuid.uuid4().hex[:8]}",
+                        "name": san["name"],
+                        "email": san["email"],
+                        "access_token": san["access_token"],
+                        "refresh_token": san["refresh_token"],
+                        "refresh_payload": san["refresh_payload"] if isinstance(san["refresh_payload"], dict) else {},
+                        "enabled": san["enabled"] if san["enabled"] is not None else True,
+                        "quota_limit": q_limit,
+                        "quota_remaining": q_rem,
+                        "quota_used": 0,
+                        "quota_exhausted": q_rem <= 0,
+                        "quota_updated_at": now,
+                        "updated_at": now,
+                        "last_refresh_at": "",
+                        "last_test_at": "",
+                        "last_test_ok": None,
+                    }
+                    self._store["profiles"].append(new_prof)
+                    if san["email"]:
+                        by_email[san["email"]] = new_prof
+                    by_name[san["name"].strip().lower()] = new_prof
+                    created += 1
+                    affected_ids.append(new_prof["id"])
+                    affected_labels.append(f"{new_prof['name']} ({mask_token(new_prof.get('access_token'))})")
+
+            if created > 0 or updated > 0:
+                self._save()
+
+        summary = {"created": created, "updated": updated, "skipped": skipped, "errors": errors}
+        msg = (
+            f"Nhập hàng loạt hoàn tất (chế độ: {mode}): "
+            f"{created} thêm mới, {updated} cập nhật, {skipped} bỏ qua, {errors} lỗi."
+        )
+        self.logger.log_auth_event(
+            "bulk_import_done",
+            "SUCCESS" if (created + updated) > 0 else "INFO",
+            msg,
+            details={"mode": mode, "summary": summary, "affected": affected_labels[:25]},
+        )
+        return {
+            "ok": True,
+            "message": msg,
+            "conflict_mode": mode,
+            "summary": summary,
+            "affected_profile_ids": affected_ids,
+            "quota_summary": self.get_quota_summary(),
+        }
